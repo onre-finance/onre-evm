@@ -5,6 +5,7 @@ import {LibOnReStorage} from "../diamond/LibOnReStorage.sol";
 import {
     DuplicateVectorStartTimeError,
     InvalidAmountError,
+    InvalidPricerAprError,
     InvalidVectorOrderError,
     NoActiveVectorError,
     NoChangeError,
@@ -34,6 +35,8 @@ library LibOnRePricer {
     uint8 internal constant MAX_VECTORS = 10;
     // Step pricing projects to the interval end; cap that lookahead at one day.
     uint64 internal constant MAX_PRICE_FIX_DURATION = 1 days;
+    // 100% in APR_SCALE units; matches the Solana program's MAX_PRICER_APR.
+    uint64 internal constant MAX_PRICER_APR = 1_000_000;
 
     function _createPricer(address managedToken, PricingDenomination denomination) internal returns (bytes32 pricerId) {
         LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
@@ -59,6 +62,7 @@ library LibOnRePricer {
         ) {
             revert InvalidAmountError();
         }
+        if (vector.apr > MAX_PRICER_APR) revert InvalidPricerAprError(vector.apr);
         if (vector.baseTime > vector.startTime) {
             revert VectorBaseTimeAfterStartTimeError(vector.baseTime, vector.startTime);
         }

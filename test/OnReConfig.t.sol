@@ -294,6 +294,26 @@ contract OnReConfigTest is OnReAppTestBase {
         app.withdrawConfigurableVault(liquidityVaultId, address(usd), 1);
     }
 
+    function test_PricingVectorAprCappedAtOneHundredPercent() public {
+        PricingVector memory vector =
+            PricingVector({startTime: 2, baseTime: 1, basePrice: 1e9, apr: 1_000_001, priceFixDuration: 1 days});
+
+        vm.expectRevert(abi.encodeWithSelector(InvalidPricerAprError.selector, uint64(1_000_001)));
+        app.addPricingVector(pricerId, vector);
+
+        vector.apr = type(uint64).max;
+        vm.expectRevert(abi.encodeWithSelector(InvalidPricerAprError.selector, type(uint64).max));
+        app.addPricingVector(pricerId, vector);
+
+        vector.apr = 1_000_000;
+        app.addPricingVector(pricerId, vector);
+        assertEq(app.getPricingVector(pricerId, 1).apr, 1_000_000);
+
+        // Smoke check only: at the cap, a quote 50 years out still computes without overflow.
+        vm.warp(2 + 50 * 365 days);
+        assertGt(app.currentPrice(pricerId), 1e9);
+    }
+
     function test_PricingVectorZeroFieldsPastStartAndCompaction() public {
         PricingVector memory vector =
             PricingVector({startTime: 2, baseTime: 1, basePrice: 1e9, apr: 0, priceFixDuration: 1 days});

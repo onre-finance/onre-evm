@@ -77,3 +77,4 @@ error VectorStartTimeInPastError(uint64 startTime, uint64 currentTime);
 error VectorNotFoundError(uint64 startTime);
 error VectorIndexOutOfBoundsError(uint8 vectorIndex, uint8 vectorCount);
 error NoActiveVectorError(bytes32 pricerId);
+error InvalidPricerAprError(uint64 apr);

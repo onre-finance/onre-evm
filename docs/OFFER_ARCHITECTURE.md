@@ -143,6 +143,26 @@ configuration and rolling pressure. The asset-to-managed and managed-to-asset
 `OfferConfig`s may reference the same instance, which makes buys
 relieve the sell pressure accumulated by that instance.
 
+A NAV-quoted offer can also feed an instance without being priced by it. The boss
+links it with `setOfferPressureQuoter(offerConfigId, pressureQuoterId)`; zero
+detaches. The offer still trades at NAV, and each execution records its volume
+in the linked instance: the net input for a buy, the NAV output for a sell. The
+link must be a Prop AMM quoter bound to the offer's pair. An offer quoted by a
+Prop AMM always records into that quoter, so it can only name that same quoter,
+and a linked NAV offer must be detached before it is switched to a different
+Prop AMM quoter. Linking and detaching never reset accumulated pressure.
+
+The link is independent of the offer's own quoter once set. A Prop AMM-quoted
+offer that explicitly names its quoter keeps that link when it is switched to a
+NAV quoter, and goes on feeding the instance at NAV; one that left the link at
+zero stops recording. Disabling the linked quoter stops offers priced by it, but
+a linked NAV offer keeps recording into it, so its pressure is current if it is
+re-enabled. Detach to stop recording.
+
+`getOfferConfigV2` returns the link as `pressureQuoterId`, as a fifteenth word
+at the end. Scripts built from this version expect that word, so they cannot
+decode the response of a Diamond that has not been upgraded yet.
+
 An `OfferConfig` is identified by its directed pair and a boss-chosen
 `instanceId`, so a pair can hold any number of offers, for example two
 permissionless offers with different fees. Access and execution are stored

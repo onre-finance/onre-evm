@@ -42,6 +42,11 @@ contract OnReOfferFacet {
         );
     }
 
+    /// @notice Links an offer to the Prop AMM quoter that records its volume; zero detaches.
+    function setOfferPressureQuoter(bytes32 offerConfigId, bytes32 pressureQuoterId) external {
+        LibOnReOfferConfig._setOfferPressureQuoter(offerConfigId, pressureQuoterId);
+    }
+
     function setOfferConfigEnabled(bytes32 offerConfigId, bool enabled) external {
         LibOnReOfferConfig._setOfferConfigEnabled(offerConfigId, enabled);
     }

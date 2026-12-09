@@ -81,6 +81,7 @@ event OfferConfigReferencesUpdated(
     bytes32 liquidityVaultId
 );
 event OfferConfigEnabledSet(bytes32 indexed offerConfigId, bool enabled);
+event OfferPressureQuoterSet(bytes32 indexed offerConfigId, bytes32 previousPressureQuoterId, bytes32 pressureQuoterId);
 event OfferExecuted(
     bytes32 indexed offerConfigId,
     address indexed user,

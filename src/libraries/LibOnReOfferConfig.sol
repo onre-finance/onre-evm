@@ -6,6 +6,8 @@ import {LibOnReStorage} from "../diamond/LibOnReStorage.sol";
 import {
     InvalidDecimalsError,
     InvalidOfferDirectionError,
+    InvalidOfferPressureQuoterError,
+    InvalidQuoterKindError,
     InvalidTokenError,
     LiquidityVaultRequiredError,
     NoChangeError,
@@ -18,7 +20,8 @@ import {
     OfferConfigCreated,
     OfferConfigEnabledSet,
     OfferConfigModeSet,
-    OfferConfigReferencesUpdated
+    OfferConfigReferencesUpdated,
+    OfferPressureQuoterSet
 } from "../types/OnReAppEvents.sol";
 import {
     ConfigurableVaultKind,
@@ -106,6 +109,19 @@ library LibOnReOfferConfig {
         emit OfferConfigReferencesUpdated(offerConfigId, quoterId, feeConfigId, proceedsVaultId, liquidityVaultId);
     }
 
+    /// @notice Chooses the Prop AMM quoter whose pair tracker records this offer's executed volume.
+    /// @dev Lets a NAV-quoted offer feed the pair's pressure without being priced by the curve.
+    /// Zero detaches. Accumulated pressure is not reset in either direction.
+    function _setOfferPressureQuoter(bytes32 offerConfigId, bytes32 pressureQuoterId) internal {
+        LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
+        OfferConfig storage offer = LibOnReValidation._requireOfferConfig(offerConfigId);
+        bytes32 previousPressureQuoterId = offer.pressureQuoterId;
+        if (previousPressureQuoterId == pressureQuoterId) revert NoChangeError();
+        _validatePressureQuoter(offerConfigId, offer, offer.quoterId, pressureQuoterId);
+        offer.pressureQuoterId = pressureQuoterId;
+        emit OfferPressureQuoterSet(offerConfigId, previousPressureQuoterId, pressureQuoterId);
+    }
+
     function _setOfferConfigEnabled(bytes32 offerConfigId, bool enabled) internal {
         LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
         OfferConfig storage offer = LibOnReValidation._requireOfferConfig(offerConfigId);
@@ -172,6 +188,7 @@ library LibOnReOfferConfig {
         LibOnReValidation._requirePricer(OnReIds._usdPricerId(LibOnReValidation._offerManagedToken(offer)));
         Quoter storage quoter = LibOnReValidation._requireQuoter(quoterId);
         _validateQuoter(offer, quoterId, quoter);
+        _validatePressureQuoter(offerConfigId, offer, quoterId, offer.pressureQuoterId);
         FeeConfig storage feeConfig = LibOnReValidation._requireFeeConfig(feeConfigId);
         LibOnReValidation._requireVaultKind(feeConfig.feeVaultId, ConfigurableVaultKind.Fee);
         LibOnReValidation._requireVaultKind(proceedsVaultId, ConfigurableVaultKind.Proceeds);
@@ -194,6 +211,26 @@ library LibOnReOfferConfig {
         if (quoter.kind == QuoterKind.PropAmm) {
             LibOnRePropAmm._validatePair(quoterId, LibOnReStorage._appStorage().propAmmStates[quoterId], offer);
         }
+    }
+
+    /// @dev The link must be a Prop AMM quoter bound to the offer's pair. An offer that is itself
+    /// quoted by a Prop AMM records into that quoter, so it may only name that same quoter.
+    function _validatePressureQuoter(
+        bytes32 offerConfigId,
+        OfferConfig storage offer,
+        bytes32 quoterId,
+        bytes32 pressureQuoterId
+    ) private view {
+        if (pressureQuoterId == bytes32(0)) return;
+        LibOnReStorage.AppStorage storage s = LibOnReStorage._appStorage();
+        if (s.quoters[quoterId].kind == QuoterKind.PropAmm && pressureQuoterId != quoterId) {
+            revert InvalidOfferPressureQuoterError(offerConfigId, quoterId, pressureQuoterId);
+        }
+        Quoter storage pressureQuoter = LibOnReValidation._requireQuoter(pressureQuoterId);
+        if (pressureQuoter.kind != QuoterKind.PropAmm) {
+            revert InvalidQuoterKindError(pressureQuoterId, uint8(QuoterKind.PropAmm), uint8(pressureQuoter.kind));
+        }
+        LibOnRePropAmm._validatePair(pressureQuoterId, s.propAmmStates[pressureQuoterId], offer);
     }
 
     function _deriveDirection(address tokenIn, address tokenOut) private view returns (OfferDirection) {

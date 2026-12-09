@@ -34,6 +34,7 @@ error PropAmmConfigurationRequiredError();
 error InvalidQuoterKindError(bytes32 quoterId, uint8 expectedKind, uint8 actualKind);
 error UnsupportedQuoterKindError(bytes32 quoterId, uint8 kind);
 error InvalidPropAmmPairError(bytes32 quoterId, address tokenIn, address tokenOut);
+error InvalidOfferPressureQuoterError(bytes32 offerConfigId, bytes32 quoterId, bytes32 pressureQuoterId);
 error FeeConfigAlreadyExistsError(bytes32 feeConfigId);
 error FeeConfigNotFoundError(bytes32 feeConfigId);
 error FeeConfigDisabledError(bytes32 feeConfigId);

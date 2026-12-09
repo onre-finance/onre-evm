@@ -158,6 +158,9 @@ struct OfferConfig {
     uint8 tokenInDecimals;
     bool enabled;
     bool exists;
+    /// @dev Prop AMM quoter whose pair tracker records this offer's volume while a NAV quoter
+    /// prices it; zero when unlinked. A Prop AMM-quoted offer always records into its own quoter.
+    bytes32 pressureQuoterId;
 }
 
 /// @notice Stable return shape of `getOfferConfig`.

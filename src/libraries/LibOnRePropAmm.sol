@@ -10,7 +10,7 @@ import {
     InvalidPropAmmPairError,
     PropAmmConfigurationRequiredError
 } from "../types/OnReAppErrors.sol";
-import {ConfigurableVault, OfferConfig, PropAmmConfig, PropAmmState} from "../types/OnReTypes.sol";
+import {ConfigurableVault, OfferConfig, OfferDirection, PropAmmConfig, PropAmmState} from "../types/OnReTypes.sol";
 import {LibOnReMarketStats} from "./LibOnReMarketStats.sol";
 import {LibOnRePropAmmMath} from "./LibOnRePropAmmMath.sol";
 import {MAX_BASIS_POINTS} from "./OnReConstants.sol";
@@ -47,9 +47,11 @@ library LibOnRePropAmm {
         if (state.assetToken == address(0) || state.managedToken == address(0)) {
             revert PropAmmConfigurationRequiredError();
         }
-        bool isBuy = offer.tokenIn == state.assetToken && offer.tokenOut == state.managedToken;
-        bool isSell = offer.tokenIn == state.managedToken && offer.tokenOut == state.assetToken;
-        if (!isBuy && !isSell) {
+        // Match by the offer's stored direction, so the asset and managed roles cannot be swapped.
+        bool isBuy = offer.direction == OfferDirection.AssetToManaged;
+        (address assetToken, address managedToken) =
+            isBuy ? (offer.tokenIn, offer.tokenOut) : (offer.tokenOut, offer.tokenIn);
+        if (assetToken != state.assetToken || managedToken != state.managedToken) {
             revert InvalidPropAmmPairError(quoterId, offer.tokenIn, offer.tokenOut);
         }
     }

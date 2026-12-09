@@ -109,10 +109,18 @@ library LibOnReQuoter {
     function _recordExecution(OfferConfig storage offer, uint256 netInputAmount, uint256 price) internal {
         Quoter storage quoter = LibOnReStorage._appStorage().quoters[offer.quoterId];
         QuoterKind kind = quoter.kind;
-        if (kind == QuoterKind.Nav || kind == QuoterKind.NavPermissionless) return;
-        if (kind != QuoterKind.PropAmm) revert UnsupportedQuoterKindError(offer.quoterId, uint8(kind));
+        bytes32 pressureQuoterId;
+        if (kind == QuoterKind.PropAmm) {
+            pressureQuoterId = offer.quoterId;
+        } else if (kind == QuoterKind.Nav || kind == QuoterKind.NavPermissionless) {
+            // A NAV offer is priced at NAV but still feeds the pair tracker it is linked to.
+            pressureQuoterId = offer.pressureQuoterId;
+            if (pressureQuoterId == bytes32(0)) return;
+        } else {
+            revert UnsupportedQuoterKindError(offer.quoterId, uint8(kind));
+        }
 
-        PropAmmState storage state = LibOnReStorage._appStorage().propAmmStates[offer.quoterId];
+        PropAmmState storage state = LibOnReStorage._appStorage().propAmmStates[pressureQuoterId];
         if (offer.direction == OfferDirection.AssetToManaged) {
             LibOnRePropAmm._recordBuy(state, netInputAmount);
             return;

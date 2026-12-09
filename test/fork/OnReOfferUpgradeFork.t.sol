@@ -30,6 +30,12 @@ contract OnReOfferUpgradeForkTest is Test {
     bytes32 private constant USDC_TO_ONYC = 0xc157e1b42a0d156ed9cdf581d84aa25bcc7f4791874ea5bedcbeddd05fda1cbd;
     bytes32 private constant USDG_TO_ONYC = 0x97e2af726c8996c5cf593102de2f73798fe2edb30b4cb1c120e29446fc1b35cc;
     bytes32 private constant ONYC_TO_USDG = 0x86092dbbf68dd31d80637436a5709cacee0b8dfc80749269d769089ca48b1535;
+    // Permissioned buys: legacy flow 0, so their ID already matches instance 0 and they need no migration.
+    bytes32 private constant USDC_TO_ONYC_PERMISSIONED =
+        0x65af268f71a576f67a419f72eb3df9823de3c9872add6721f664d75cf7c75336;
+    bytes32 private constant USDG_TO_ONYC_PERMISSIONED =
+        0x184caed4d6251f59618154e7487b9b7ef8963db565f09bff5fbbf022628640ef;
+    address private constant ONYC = 0xaD6cbfC79DA040713BFFB939f16927c15BAdc837;
 
     uint256 private constant OFFER_CONFIGS_SLOT =
         uint256(0x31164558df59313d3ca3903acf513b2eda293f9424839a72cebf9d8c78813700) + 6;
@@ -77,29 +83,67 @@ contract OnReOfferUpgradeForkTest is Test {
             emit log_named_bytes("  takeOffer result", beforeUpgrade[i].tradeResult);
         }
 
+        bytes32 canonicalPricerId = OnReIds._usdPricerId(ONYC);
+        bytes memory pricerBefore = _pricerView(canonicalPricerId);
+
         _upgrade();
         // Instant offers work between the cut and the migration; only the stored instance ID is missing.
         _assertSame(beforeUpgrade, _observe(ids), "after cut");
         for (uint256 i; i < ids.length; ++i) {
             OfferConfig memory offer = app.getOfferConfigV2(ids[i]);
             assertEq(offer.instanceId, 0);
-            assertEq(uint8(offer.access), uint8(OfferAccess.Permissionless));
+            assertEq(
+                uint8(offer.access),
+                uint8(_isPermissioned(ids[i]) ? OfferAccess.Permissioned : OfferAccess.Permissionless)
+            );
             assertEq(uint8(offer.execution), uint8(OfferExecution.Instant));
         }
+        _assertCanonicalPricer(ids, canonicalPricerId, pricerBefore);
 
         vm.prank(SAFE);
-        assertEq(app.migrateOfferConfigs(ids), ids.length);
+        assertEq(app.migrateOfferConfigs(ids), 3);
         _assertSame(beforeUpgrade, _observe(ids), "after migration");
         for (uint256 i; i < ids.length; ++i) {
             OfferConfig memory offer = app.getOfferConfigV2(ids[i]);
-            // A formerly permissionless offer is instance 1 of its pair, under the same ID.
-            assertEq(offer.instanceId, 1);
+            // A formerly permissionless offer is instance 1 of its pair and a permissioned one
+            // instance 0, under the same ID.
+            assertEq(offer.instanceId, _isPermissioned(ids[i]) ? 0 : 1);
             assertEq(OnReIds._offerConfigId(offer.tokenIn, offer.tokenOut, offer.instanceId), ids[i]);
-            assertEq(uint8(offer.access), uint8(OfferAccess.Permissionless));
+            assertEq(
+                uint8(offer.access),
+                uint8(_isPermissioned(ids[i]) ? OfferAccess.Permissioned : OfferAccess.Permissionless)
+            );
             assertEq(uint8(offer.execution), uint8(OfferExecution.Instant));
         }
+        _assertCanonicalPricer(ids, canonicalPricerId, pricerBefore);
         vm.prank(SAFE);
         assertEq(app.migrateOfferConfigs(ids), 0);
+    }
+
+    /// @dev Live offers have no Pricer selected, so after the upgrade they still price from ONyc's
+    /// one deployed Pricer, which keeps its ID and stored state.
+    function _assertCanonicalPricer(bytes32[] memory ids, bytes32 canonicalPricerId, bytes memory pricerBefore)
+        private
+        view
+    {
+        assertEq(_pricerView(canonicalPricerId), pricerBefore, "canonical Pricer changed");
+        for (uint256 i; i < ids.length; ++i) {
+            assertEq(app.getOfferConfigV2(ids[i]).pricerId, bytes32(0), "live offer has a Pricer selected");
+            assertEq(uint256(vm.load(DIAMOND, bytes32(_offerSlot(ids[i]) + 7))), 0, "pricerId slot not empty");
+        }
+        uint256 nav = app.currentPrice(canonicalPricerId);
+        assertEq(app.previewExecution(USDC_TO_ONYC, 1_000e6).price, nav, "NAV offer not priced by canonical Pricer");
+        assertEq(app.marketStats(ONYC).nav, nav);
+    }
+
+    function _pricerView(bytes32 pricerId) private view returns (bytes memory data) {
+        bool ok;
+        (ok, data) = DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.getPricer, (pricerId)));
+        assertTrue(ok, "canonical Pricer missing");
+    }
+
+    function _isPermissioned(bytes32 id) private pure returns (bool) {
+        return id == USDC_TO_ONYC_PERMISSIONED || id == USDG_TO_ONYC_PERMISSIONED;
     }
 
     function test_UpgradeAllowsASecondOfferOnALivePair() public {
@@ -242,10 +286,12 @@ contract OnReOfferUpgradeForkTest is Test {
     }
 
     function _liveOffers() private pure returns (bytes32[] memory ids) {
-        ids = new bytes32[](3);
+        ids = new bytes32[](5);
         ids[0] = USDC_TO_ONYC;
         ids[1] = USDG_TO_ONYC;
         ids[2] = ONYC_TO_USDG;
+        ids[3] = USDC_TO_ONYC_PERMISSIONED;
+        ids[4] = USDG_TO_ONYC_PERMISSIONED;
     }
 
     function _offerSlot(bytes32 offerId) private pure returns (uint256) {

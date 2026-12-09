@@ -6,6 +6,7 @@
 #   RPC_URL             RPC of the chain the timelock is on
 #   UPGRADE_TIMELOCK    deployed timelock address
 #   UPGRADE_SQUADS      upgrade multisig passed as proposer and executor at deployment
+#   TIMELOCK_ADMIN      admin passed at deployment (0x0000000000000000000000000000000000000000 for none)
 #   TIMELOCK_MIN_DELAY  optional; delay passed at deployment (default: read from the timelock)
 set -euo pipefail
 
@@ -13,6 +14,7 @@ set -euo pipefail
 : "${RPC_URL:?set RPC_URL}"
 : "${UPGRADE_TIMELOCK:?set UPGRADE_TIMELOCK}"
 : "${UPGRADE_SQUADS:?set UPGRADE_SQUADS}"
+: "${TIMELOCK_ADMIN:?set TIMELOCK_ADMIN (zero address for none)}"
 
 cd "$(dirname "$0")/.."
 
@@ -23,11 +25,11 @@ proposer_role=$(cast keccak "PROPOSER_ROLE")
 is_proposer=$(cast call "$UPGRADE_TIMELOCK" "hasRole(bytes32,address)(bool)" "$proposer_role" "$UPGRADE_SQUADS" --rpc-url "$RPC_URL")
 [ "$is_proposer" = "true" ] || { echo "UPGRADE_SQUADS is not a proposer of UPGRADE_TIMELOCK" >&2; exit 1; }
 
-# Same arguments DeployUpgradeTimelock passes: (minDelay, [squads], [squads], address(0)).
+# Same arguments DeployUpgradeTimelock passes: (minDelay, [squads], [squads], admin).
 args=$(cast abi-encode "constructor(uint256,address[],address[],address)" \
-  "$min_delay" "[$UPGRADE_SQUADS]" "[$UPGRADE_SQUADS]" 0x0000000000000000000000000000000000000000)
+  "$min_delay" "[$UPGRADE_SQUADS]" "[$UPGRADE_SQUADS]" "$TIMELOCK_ADMIN")
 
-echo "chain $chain_id, timelock $UPGRADE_TIMELOCK, squads $UPGRADE_SQUADS, minDelay $min_delay"
+echo "chain $chain_id, timelock $UPGRADE_TIMELOCK, squads $UPGRADE_SQUADS, admin $TIMELOCK_ADMIN, minDelay $min_delay"
 
 forge verify-contract "$UPGRADE_TIMELOCK" \
   lib/openzeppelin-contracts/contracts/governance/TimelockController.sol:TimelockController \

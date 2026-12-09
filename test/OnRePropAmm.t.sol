@@ -223,7 +223,8 @@ contract OnRePropAmmTest is OnReAppTestBase {
                 quoterId: propAmmId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: liquidityVaultId
+                liquidityVaultId: liquidityVaultId,
+                pricerId: bytes32(0)
             })
         );
         vm.expectRevert(abi.encodeWithSelector(OfferConfigNotFoundError.selector, expectedOfferId));

@@ -7,6 +7,7 @@ import {
     InvalidDecimalsError,
     InvalidOfferDirectionError,
     InvalidOfferPressureQuoterError,
+    InvalidOfferPricerError,
     InvalidQuoterKindError,
     InvalidTokenError,
     LiquidityVaultRequiredError,
@@ -14,6 +15,7 @@ import {
     OfferConfigAlreadyExistsError,
     OfferConfigNotFoundError,
     OfferConfigNotMigratableError,
+    PricerDisabledError,
     ZeroAddressError
 } from "../types/OnReAppErrors.sol";
 import {
@@ -21,7 +23,8 @@ import {
     OfferConfigEnabledSet,
     OfferConfigModeSet,
     OfferConfigReferencesUpdated,
-    OfferPressureQuoterSet
+    OfferPressureQuoterSet,
+    OfferPricerSet
 } from "../types/OnReAppEvents.sol";
 import {
     ConfigurableVaultKind,
@@ -32,6 +35,8 @@ import {
     OfferDirection,
     OfferExecution,
     OfferFlow,
+    Pricer,
+    PricingDenomination,
     Quoter,
     QuoterKind
 } from "../types/OnReTypes.sol";
@@ -72,6 +77,7 @@ library LibOnReOfferConfig {
         offer.tokenOutDecimals = tokenOutDecimals;
         offer.enabled = true;
         offer.exists = true;
+        offer.pricerId = params.pricerId;
         _setOfferReferences(
             offerConfigId, offer, params.quoterId, params.feeConfigId, params.proceedsVaultId, params.liquidityVaultId
         );
@@ -88,6 +94,7 @@ library LibOnReOfferConfig {
             params.liquidityVaultId
         );
         emit OfferConfigModeSet(offerConfigId, params.instanceId, params.access, params.execution);
+        if (params.pricerId != bytes32(0)) emit OfferPricerSet(offerConfigId, bytes32(0), params.pricerId);
     }
 
     function _updateOfferConfigReferences(
@@ -120,6 +127,19 @@ library LibOnReOfferConfig {
         _validatePressureQuoter(offerConfigId, offer, offer.quoterId, pressureQuoterId);
         offer.pressureQuoterId = pressureQuoterId;
         emit OfferPressureQuoterSet(offerConfigId, previousPressureQuoterId, pressureQuoterId);
+    }
+
+    /// @notice Chooses the Pricer that prices this offer's trades.
+    /// @dev Zero returns the offer to the managed token's canonical USD Pricer. BUFFER accrual,
+    /// market stats and liquidity targets stay on the canonical Pricer whatever an offer selects.
+    function _setOfferPricer(bytes32 offerConfigId, bytes32 pricerId) internal {
+        LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
+        OfferConfig storage offer = LibOnReValidation._requireOfferConfig(offerConfigId);
+        bytes32 previousPricerId = offer.pricerId;
+        if (previousPricerId == pricerId) revert NoChangeError();
+        _validatePricer(offerConfigId, offer, pricerId);
+        offer.pricerId = pricerId;
+        emit OfferPricerSet(offerConfigId, previousPricerId, pricerId);
     }
 
     function _setOfferConfigEnabled(bytes32 offerConfigId, bool enabled) internal {
@@ -185,7 +205,7 @@ library LibOnReOfferConfig {
         bytes32 proceedsVaultId,
         bytes32 liquidityVaultId
     ) private {
-        LibOnReValidation._requirePricer(OnReIds._usdPricerId(LibOnReValidation._offerManagedToken(offer)));
+        _validatePricer(offerConfigId, offer, offer.pricerId);
         Quoter storage quoter = LibOnReValidation._requireQuoter(quoterId);
         _validateQuoter(offer, quoterId, quoter);
         _validatePressureQuoter(offerConfigId, offer, quoterId, offer.pressureQuoterId);
@@ -210,6 +230,18 @@ library LibOnReOfferConfig {
     function _validateQuoter(OfferConfig storage offer, bytes32 quoterId, Quoter storage quoter) private view {
         if (quoter.kind == QuoterKind.PropAmm) {
             LibOnRePropAmm._validatePair(quoterId, LibOnReStorage._appStorage().propAmmStates[quoterId], offer);
+        }
+    }
+
+    /// @dev The offer's Pricer, selected or canonical, must be enabled and price the offer's
+    /// managed token in USD.
+    function _validatePricer(bytes32 offerConfigId, OfferConfig storage offer, bytes32 pricerId) private view {
+        address managedToken = LibOnReValidation._offerManagedToken(offer);
+        bytes32 effectivePricerId = pricerId == bytes32(0) ? OnReIds._usdPricerId(managedToken) : pricerId;
+        Pricer storage pricer = LibOnReValidation._requirePricer(effectivePricerId);
+        if (!pricer.enabled) revert PricerDisabledError(effectivePricerId);
+        if (pricer.managedToken != managedToken || pricer.denomination != PricingDenomination.Usd) {
+            revert InvalidOfferPricerError(offerConfigId, pricerId);
         }
     }
 

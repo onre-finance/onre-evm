@@ -88,7 +88,8 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
                 quoterId: navPermissionlessQuoterId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: bytes32(0)
+                liquidityVaultId: bytes32(0),
+                pricerId: bytes32(0)
             })
         );
         bytes32[] memory ids = new bytes32[](1);

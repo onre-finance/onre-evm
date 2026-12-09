@@ -27,6 +27,7 @@ error TokenAlreadyRegisteredError(address managedToken);
 error PricerAlreadyExistsError(bytes32 pricerId);
 error PricerNotFoundError(bytes32 pricerId);
 error PricerDisabledError(bytes32 pricerId);
+error InvalidOfferPricerError(bytes32 offerConfigId, bytes32 pricerId);
 error QuoterAlreadyExistsError(bytes32 quoterId);
 error QuoterNotFoundError(bytes32 quoterId);
 error QuoterDisabledError(bytes32 quoterId);

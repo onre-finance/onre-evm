@@ -161,6 +161,9 @@ struct OfferConfig {
     /// @dev Prop AMM quoter whose pair tracker records this offer's volume while a NAV quoter
     /// prices it; zero when unlinked. A Prop AMM-quoted offer always records into its own quoter.
     bytes32 pressureQuoterId;
+    /// @dev Pricer that prices this offer's trades; zero selects the managed token's canonical
+    /// USD Pricer (instance 0). Token-wide values never follow this choice.
+    bytes32 pricerId;
 }
 
 /// @notice Stable return shape of `getOfferConfig`.
@@ -190,6 +193,8 @@ struct MakeOfferConfigParams {
     bytes32 feeConfigId;
     bytes32 proceedsVaultId;
     bytes32 liquidityVaultId;
+    /// @dev Zero selects the managed token's canonical USD Pricer.
+    bytes32 pricerId;
 }
 
 struct FulfillmentRequest {

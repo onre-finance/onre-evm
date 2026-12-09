@@ -120,7 +120,8 @@ abstract contract OnReAppTestBase is Test, OnReDiamondTestHelper {
                 quoterId: quoter,
                 feeConfigId: feeConfig,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: liquidityVault
+                liquidityVaultId: liquidityVault,
+                pricerId: bytes32(0)
             })
         );
     }

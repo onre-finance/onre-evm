@@ -32,7 +32,8 @@ contract OnReOfferPressureLinkTest is OnReAppTestBase {
                 quoterId: propAmmId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: liquidityVaultId
+                liquidityVaultId: liquidityVaultId,
+                pricerId: bytes32(0)
             })
         );
         _depositLiquidity(10_000_000);

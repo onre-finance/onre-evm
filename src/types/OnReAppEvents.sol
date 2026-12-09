@@ -26,6 +26,9 @@ event ExcludedSupplyAddressAdded(address indexed managedToken, address indexed a
 event ExcludedSupplyAddressRemoved(address indexed managedToken, address indexed account);
 
 event PricerCreated(bytes32 indexed pricerId, address indexed managedToken, PricingDenomination denomination);
+/// @dev Emitted next to `PricerCreated`, which predates instance IDs. The instance is part of
+/// the Pricer ID and is not stored, so this event is its on-chain record.
+event PricerInstanceCreated(bytes32 indexed pricerId, uint64 instanceId);
 event PricingVectorAdded(
     bytes32 indexed pricerId, uint64 startTime, uint64 baseTime, uint256 basePrice, uint256 apr, uint64 priceFixDuration
 );
@@ -82,6 +85,8 @@ event OfferConfigReferencesUpdated(
 );
 event OfferConfigEnabledSet(bytes32 indexed offerConfigId, bool enabled);
 event OfferPressureQuoterSet(bytes32 indexed offerConfigId, bytes32 previousPressureQuoterId, bytes32 pressureQuoterId);
+/// @dev Zero means the managed token's canonical USD Pricer.
+event OfferPricerSet(bytes32 indexed offerConfigId, bytes32 previousPricerId, bytes32 pricerId);
 event OfferExecuted(
     bytes32 indexed offerConfigId,
     address indexed user,

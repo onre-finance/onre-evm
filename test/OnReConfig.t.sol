@@ -48,7 +48,7 @@ contract OnReConfigTest is OnReAppTestBase {
         assertTrue(app.isManagedTokenDeployed(address(managedToken)));
 
         Pricer memory pricer = app.getPricer(pricerId);
-        assertEq(pricerId, OnReIds._pricerId(address(managedToken), PricingDenomination.Usd));
+        assertEq(pricerId, OnReIds._usdPricerId(address(managedToken)));
         assertEq(pricer.managedToken, address(managedToken));
         assertEq(uint8(pricer.denomination), uint8(PricingDenomination.Usd));
         assertEq(pricer.vectorCount, 1);

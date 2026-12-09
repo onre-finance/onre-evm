@@ -90,8 +90,7 @@ library LibOnReQuoter {
     function _quote(OfferConfig storage offer, uint256 netInputAmount) internal view returns (QuoteResult memory) {
         Quoter storage quoter = LibOnReValidation._requireExecutableQuoter(offer.quoterId);
         QuoterKind kind = quoter.kind;
-        address managedToken = LibOnReValidation._offerManagedToken(offer);
-        uint256 price = LibOnRePricer._currentPrice(OnReIds._usdPricerId(managedToken));
+        uint256 price = LibOnRePricer._currentPrice(LibOnReValidation._offerPricerId(offer));
 
         if (kind == QuoterKind.Nav) {
             return _quoteNav(offer, netInputAmount, price);

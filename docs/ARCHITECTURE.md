@@ -70,9 +70,11 @@ domain interface layer: Gemforge parses the facet sources and generates
 That interface is regenerated on every `gemforge build`, so it cannot drift from
 the deployed selector set.
 
-Each registered managed token has exactly one deterministic USD Pricer. Offers and
-MarketStats derive that Pricer from the managed token address; there is no mutable
-main-Pricer pointer or per-offer Pricer reference.
+A registered managed token can have several USD Pricers, told apart by an instance
+ID. Instance 0 is the canonical Pricer: its ID is derived from the managed token
+address alone, and BUFFER accrual, MarketStats and liquidity targets always read
+it. An offer is priced by the canonical Pricer unless it stores another instance
+of the same managed token in `pricerId`. There is no mutable main-Pricer pointer.
 
 ## Storage and upgrades
 

@@ -120,9 +120,25 @@ library LibOnReValidation {
         }
         offerConfig = _requireOfferConfig(offerConfigId);
         if (!offerConfig.enabled) revert OfferConfigDisabledError(offerConfigId);
-        _requireExecutablePricer(OnReIds._usdPricerId(_offerManagedToken(offerConfig)));
+        bytes32 pricerId = _offerPricerId(offerConfig);
+        _requireExecutablePricer(pricerId);
+        // BUFFER accrues at the canonical Pricer on every supply change, so a trade priced by
+        // another instance needs the canonical one as well.
+        address managedToken = _offerManagedToken(offerConfig);
+        bytes32 canonicalPricerId = OnReIds._usdPricerId(managedToken);
+        if (pricerId != canonicalPricerId && LibOnReStorage._appStorage().bufferStates[managedToken].exists) {
+            _requireExecutablePricer(canonicalPricerId);
+        }
         _requireExecutableQuoter(offerConfig.quoterId);
         _requireExecutableFeeConfig(offerConfig.feeConfigId);
+    }
+
+    /// @dev The Pricer that prices the offer's trades: its selected instance, or the managed
+    /// token's canonical USD Pricer when none is selected. Assignment checked that a selected
+    /// Pricer prices this managed token in USD, and neither can change afterwards.
+    function _offerPricerId(OfferConfig storage offerConfig) internal view returns (bytes32 pricerId) {
+        pricerId = offerConfig.pricerId;
+        if (pricerId == bytes32(0)) pricerId = OnReIds._usdPricerId(_offerManagedToken(offerConfig));
     }
 
     function _offerManagedToken(OfferConfig storage offerConfig) internal view returns (address) {

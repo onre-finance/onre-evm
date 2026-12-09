@@ -44,7 +44,7 @@ flowchart TB
     end
 
     subgraph Pricing["Deterministic USD pricing and quoting"]
-        Pricer["<b>USD Pricer</b><br/>ID = hash(managedToken, Usd)<br/>exactly one per managed token<br/>enabled"]
+        Pricer["<b>USD Pricer</b><br/>ID = hash(managedToken, Usd[, instanceId])<br/>instance 0 is canonical<br/>enabled"]
         PricingVector["<b>PricingVector</b><br/>startTime<br/>baseTime<br/>basePrice<br/>APR<br/>priceFixDuration"]
         Nav["<b>Nav Quoter</b><br/>instance ID<br/>any access and execution<br/>enabled"]
         NavPermissionless["<b>NavPermissionless Quoter</b><br/>instance ID<br/>deprecated alias of Nav<br/>enabled"]
@@ -71,11 +71,11 @@ flowchart TB
     end
 
     Pricer -->|"embeds up to 10"| PricingVector
-    TokenConfig -.->|"derives USD Pricer ID"| Pricer
-    MarketStats -.->|"derives the same USD Pricer ID"| Pricer
+    TokenConfig -.->|"derives canonical USD Pricer ID"| Pricer
+    MarketStats -.->|"derives the same canonical USD Pricer ID"| Pricer
     MarketStats -.->|"token identity and explicit supply exclusions"| TokenConfig
 
-    OfferConfig -.->|"managed token from pair derives USD Pricer"| Pricer
+    OfferConfig -.->|"pricerId, or canonical USD Pricer when zero"| Pricer
     OfferConfig -->|"quoterId"| Nav
     OfferConfig -->|"quoterId"| NavPermissionless
     OfferConfig -->|"quoterId"| PropAmm
@@ -114,7 +114,8 @@ flowchart TB
 The EVM IDs mirror the proposed PDA seed boundaries:
 
 ```text
-USD Pricer         = hash("onre.pricer", managedToken, Usd)
+USD Pricer         = hash("onre.pricer", managedToken, Usd)              instance 0 (canonical)
+                     hash("onre.pricer", managedToken, Usd, instanceId)  other instances
 Quoter             = hash("onre.quoter", kind, instanceId)
 FeeConfig          = hash("onre.fee_config", instanceId)
 ConfigurableVault  = hash("onre.configurable_vault", kind, instanceId)
@@ -186,8 +187,27 @@ both or neither                         -> reject
 `tokenIn`, `tokenOut`, `instanceId`, `access`, `execution`, and `direction` are
 immutable. The referenced
 Quoter, FeeConfig, and vaults can be replaced by governance while preserving
-the route identity. The USD Pricer is derived from the route's managed token and
-cannot be redirected independently.
+the route identity.
+
+## Selecting a Pricer
+
+`createPricer` creates a managed token's canonical Pricer (instance 0);
+`createPricerInstance` creates further ones, each with its own vectors. An offer
+trades at the canonical Pricer unless the admin selects another instance, at
+creation through `MakeOfferConfigParams.pricerId` or later with
+`setOfferPricer(offerConfigId, pricerId)`; zero returns to the canonical Pricer.
+The Pricer must exist, be enabled, and price the offer's managed token in USD.
+The same check runs on the offer's current Pricer whenever its other references
+are updated. Selecting emits `OfferPricerSet(offerConfigId, previous, new)`, and
+`getOfferConfigV2` returns the stored value as `pricerId`, a sixteenth word.
+The stored `Pricer` and `getPricer` are unchanged: the instance is part of the
+Pricer ID and is recorded by `PricerInstanceCreated`.
+
+Only the offer's own quotes follow the selection. BUFFER accrual, MarketStats and
+liquidity targets always use the canonical Pricer, so an offer on another
+instance cannot move token-wide values. Once a managed token's BUFFER is
+initialized, an offer on another instance also needs the canonical Pricer to be
+enabled, because every mint and burn accrues BUFFER at the canonical price.
 
 ## Access and execution
 
@@ -206,9 +226,9 @@ for buys. For sells it applies the configured liquidity, pressure, curve, and
 cadence dampening after the NAV result.
 
 `takeOffer` loads the access, execution, direction, and Quoter from the selected
-`OfferConfig`, then derives the single USD Pricer from the route's managed token.
-The caller does not choose an execution path or Pricer independently of that
-configuration. Permissioned offers require the embedded approval message and
+`OfferConfig`, and prices from the offer's Pricer: the selected instance, or the
+canonical USD Pricer of the route's managed token. The caller does not choose an
+execution path or Pricer independently of that configuration. Permissioned offers require the embedded approval message and
 signature. Permissionless offers require both to be empty. Offers with Worker
 execution reject `takeOffer` and use the escrowed fulfillment-request path, where
 the worker fills the request, possibly in parts, at the price and fee current at

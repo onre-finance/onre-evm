@@ -137,7 +137,8 @@ abstract contract OfferSetup is OfferConfiguration {
                 proceedsVaultId: _ref(refs.vaults, definition.proceedsVault),
                 liquidityVaultId: _is(definition.liquidityVault, "none")
                     ? bytes32(0)
-                    : _ref(refs.vaults, definition.liquidityVault)
+                    : _ref(refs.vaults, definition.liquidityVault),
+                pricerId: bytes32(0)
             });
             bytes32 offerId = _ensureOffer(params, definition.enabled);
             console.log("Offer:", definition.name);
@@ -155,7 +156,13 @@ abstract contract OfferSetup is OfferConfiguration {
         for (uint256 i; i < c.pricers.length; ++i) {
             require(c.pricers[i].managedToken != address(0), "Pricer managed token not set");
             _define(
-                r.pricers, i, c.pricers[i].name, OnReIds._pricerId(c.pricers[i].managedToken, c.pricers[i].denomination)
+                r.pricers,
+                i,
+                c.pricers[i].name,
+                // Setup configs describe the canonical Pricer only; offers are created on it.
+                OnReIds._pricerId(
+                    c.pricers[i].managedToken, c.pricers[i].denomination, OnReIds.CANONICAL_PRICER_INSTANCE_ID
+                )
             );
         }
         for (uint256 i; i < c.quoters.length; ++i) {
@@ -285,6 +292,16 @@ abstract contract OfferSetup is OfferConfiguration {
         require(
             stored.access == params.access && stored.execution == params.execution,
             "Existing offer mode differs; choose another instanceId"
+        );
+        // Setup configs describe the canonical Pricer only, so do not enable or report an offer
+        // that was pointed at another instance by hand.
+        require(
+            stored.pricerId == bytes32(0)
+                || stored.pricerId
+                    == OnReIds._usdPricerId(
+                        stored.direction == OfferDirection.AssetToManaged ? stored.tokenOut : stored.tokenIn
+                    ),
+            "Existing offer selects another Pricer; reset it with setOfferPricer"
         );
         OfferConfigView memory existing = app.getOfferConfig(offerId);
         // Creation defaults to enabled. Execute creation + disabling in one atomic Safe batch.

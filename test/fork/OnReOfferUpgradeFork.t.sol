@@ -121,7 +121,8 @@ contract OnReOfferUpgradeForkTest is Test {
                 quoterId: live.quoterId,
                 feeConfigId: live.feeConfigId,
                 proceedsVaultId: live.proceedsVaultId,
-                liquidityVaultId: live.liquidityVaultId
+                liquidityVaultId: live.liquidityVaultId,
+                pricerId: bytes32(0)
             })
         );
 

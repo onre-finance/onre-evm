@@ -28,9 +28,10 @@ configuration references; contract IDs are still derived by `OnReIds`.
   a zero liquidity-vault reference. Sells require a named liquidity-kind vault.
   Each offer requires an explicit `enabled` boolean; setup reconciles that state on-chain.
 
-A named pricer reference must match the offer's managed token and its on-chain USD
-pricer identity: the contracts derive this binding rather than storing a separate
-pricer ID in each offer. Any quoter suits any access and execution; a `propAmm`
+A named pricer reference must match the offer's managed token and its canonical
+on-chain USD pricer identity (instance 0). Setup configs create offers on the
+canonical pricer; another instance is created with `createPricerInstance` and
+selected with `setOfferPricer`. Any quoter suits any access and execution; a `propAmm`
 quoter must match the offer's pair, and `navPermissionless` is a deprecated alias
 of `nav`. Repeated component IDs and repeated directed token-pair/instance
 identities are rejected, even under different configuration names. Setup also

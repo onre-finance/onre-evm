@@ -47,6 +47,10 @@ contract OnReOfferFacet {
         LibOnReOfferConfig._setOfferPressureQuoter(offerConfigId, pressureQuoterId);
     }
 
+    function setOfferPricer(bytes32 offerConfigId, bytes32 pricerId) external {
+        LibOnReOfferConfig._setOfferPricer(offerConfigId, pricerId);
+    }
+
     function setOfferConfigEnabled(bytes32 offerConfigId, bool enabled) external {
         LibOnReOfferConfig._setOfferConfigEnabled(offerConfigId, enabled);
     }

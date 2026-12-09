@@ -6,9 +6,9 @@
         "name": "OnReMarketStatsFacet",
         "fullyQualifiedName": "OnReMarketStatsFacet.sol:OnReMarketStatsFacet",
         "sender": "0xB374880032984b8a56BE3CA28032775EB6F31D6C",
-        "txHash": "0xa291cd3f65ca4f50ab882a8b4e0cff6a680eec9b90987edc5a5070479cdab679",
+        "txHash": "0x3a7b4fc7c0831ce201544189af0e993365e0aea9d162f0e210032d4d383c6451",
         "onChain": {
-          "address": "0x69fcEcD7cDF7dBD62D782eb01841bA7424Bb3F7E",
+          "address": "0xbfeaf8453e721Ebe803632e55F4C47A9C23f7464",
           "constructorArgs": []
         }
       },

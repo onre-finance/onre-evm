@@ -1306,13 +1306,12 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
     }
 
     function _storeLegacyFirstSlot(bytes32 offerId, address tokenIn, OfferFlow flow) private {
+        uint256 firstSlot = uint256(uint160(tokenIn)) | uint256(uint8(flow)) << 160;
+        firstSlot |= uint256(uint8(OfferDirection.AssetToManaged)) << 168;
         vm.store(
             address(app),
             keccak256(abi.encode(offerId, uint256(APP_STORAGE_LOCATION) + OFFER_CONFIGS_MEMBER_INDEX)),
-            bytes32(
-                uint256(uint160(tokenIn)) | uint256(uint8(flow)) << 160 | uint256(uint8(OfferDirection.AssetToManaged))
-                << 168
-            )
+            bytes32(firstSlot)
         );
     }
 

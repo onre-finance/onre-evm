@@ -2,7 +2,6 @@
 pragma solidity 0.8.35;
 
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
-import {stdError} from "forge-std/StdError.sol";
 import "../src/types/OnReAppErrors.sol";
 import "../src/types/OnReAppEvents.sol";
 import "../src/types/OnReTypes.sol";
@@ -34,9 +33,83 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
         assertEq(app.takeOffer(_takeOfferParams(permissionlessOfferId, 100e6)), 99e9);
     }
 
-    function test_LegacyWorkerOfferCannotBeReadBeforeMigration() public {
-        vm.expectRevert(stdError.enumConversionError);
-        app.getOfferConfig(workerOfferId);
+    function test_UnmigratedLegacyWorkerOfferReadsAsAnUntradeableWhitelistedOffer() public {
+        // The legacy Worker value (2) is `OfferAccess.Whitelisted`, and the legacy layout left
+        // execution (Instant) and the instance ID at zero.
+        OfferConfig memory offer = app.getOfferConfigV2(workerOfferId);
+        assertEq(uint8(offer.access), uint8(OfferAccess.Whitelisted));
+        assertEq(uint8(offer.execution), uint8(OfferExecution.Instant));
+        assertEq(offer.instanceId, 0);
+        assertEq(uint8(app.getOfferConfig(workerOfferId).flow), uint8(OfferAccess.Whitelisted));
+
+        // Its whitelist is empty, and the boss cannot add to it before the migration.
+        managedToken.mint(user, 100e9);
+        vm.startPrank(user);
+        managedToken.approve(address(app), 100e9);
+        vm.expectRevert(abi.encodeWithSelector(NotWhitelistedError.selector, workerOfferId, user));
+        app.takeOffer(_takeOfferParams(workerOfferId, 100e9));
+        vm.expectRevert(abi.encodeWithSelector(NotWhitelistedError.selector, workerOfferId, user));
+        app.previewExecution(workerOfferId, 100e9);
+        // Its worker requests can neither be created nor filled until it is Worker again.
+        vm.expectRevert(InvalidFlowQuoterError.selector);
+        app.createFulfillmentRequest(workerOfferId, 1, 100e9);
+        vm.stopPrank();
+        vm.expectRevert(abi.encodeWithSelector(OfferConfigMigrationRequiredError.selector, workerOfferId));
+        app.addToWhitelist(workerOfferId, user);
+        assertFalse(app.isWhitelisted(workerOfferId, user));
+    }
+
+    function test_RequestEscrowedBeforeTheUpgradeIsFilledAfterMigrationAndCancellableBefore() public {
+        // A request made under the legacy layout: escrowed input and a stored request.
+        app.migrateOfferConfigs(_allOffers());
+        _depositLiquidity(1_000e6);
+        managedToken.mint(user, 200e9);
+        vm.startPrank(user);
+        managedToken.approve(address(app), 200e9);
+        bytes32 filledId = app.createFulfillmentRequest(workerOfferId, 1, 100e9);
+        bytes32 cancelledId = app.createFulfillmentRequest(workerOfferId, 2, 100e9);
+        vm.stopPrank();
+        _storeLegacyFirstSlot(workerOfferId, address(managedToken), OfferFlow.Worker, OfferDirection.ManagedToAsset);
+
+        // Before the migration the fill fails, but the user can still take the input back.
+        vm.expectRevert(InvalidFlowQuoterError.selector);
+        vm.prank(worker);
+        app.fulfillWorkerRequest(filledId, 100e9);
+        vm.prank(user);
+        app.cancelFulfillmentRequest(cancelledId);
+        assertEq(managedToken.balanceOf(user), 100e9);
+
+        app.migrateOfferConfigs(_allOffers());
+        vm.prank(worker);
+        assertEq(app.fulfillWorkerRequest(filledId, 100e9), 99e6);
+    }
+
+    function test_MigrationSkipsAWhitelistedOfferCreatedAsInstanceTwo() public {
+        // A genuine Whitelisted offer at the instance a legacy Worker offer would use: same
+        // access byte (2), but its stored instance ID reproduces its ID.
+        bytes32 offerId = app.makeOfferConfig(
+            MakeOfferConfigParams({
+                tokenIn: address(usd),
+                tokenOut: address(managedToken),
+                instanceId: 2,
+                access: OfferAccess.Whitelisted,
+                execution: OfferExecution.Instant,
+                quoterId: navQuoterId,
+                feeConfigId: feeConfigId,
+                proceedsVaultId: proceedsVaultId,
+                liquidityVaultId: bytes32(0),
+                pricerId: bytes32(0)
+            })
+        );
+        app.addToWhitelist(offerId, user);
+        bytes32[] memory ids = new bytes32[](1);
+        ids[0] = offerId;
+
+        vm.recordLogs();
+        assertEq(app.migrateOfferConfigs(ids), 0);
+        assertEq(vm.getRecordedLogs().length, 0);
+        _assertOffer(offerId, 2, OfferAccess.Whitelisted, OfferExecution.Instant);
+        assertTrue(app.isWhitelisted(offerId, user));
     }
 
     function test_MigrationStoresInstanceIdsAndRewritesWorkerOffers() public {
@@ -47,11 +120,9 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
         // A legacy Permissioned offer already is instance 0 and is skipped.
         assertEq(app.migrateOfferConfigs(_allOffers()), 2);
 
-        _assertOffer(permissionedOfferId, 0, OfferAccess.Permissioned, OfferExecution.Instant, OfferFlow.Permissioned);
-        _assertOffer(
-            permissionlessOfferId, 1, OfferAccess.Permissionless, OfferExecution.Instant, OfferFlow.Permissionless
-        );
-        _assertOffer(workerOfferId, 2, OfferAccess.Permissionless, OfferExecution.Worker, OfferFlow.Worker);
+        _assertOffer(permissionedOfferId, 0, OfferAccess.Permissioned, OfferExecution.Instant);
+        _assertOffer(permissionlessOfferId, 1, OfferAccess.Permissionless, OfferExecution.Instant);
+        _assertOffer(workerOfferId, 2, OfferAccess.Permissionless, OfferExecution.Worker);
     }
 
     function test_MigratedWorkerOfferAcceptsAndFillsRequests() public {
@@ -74,7 +145,7 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
         vm.recordLogs();
         assertEq(app.migrateOfferConfigs(_allOffers()), 0);
         assertEq(vm.getRecordedLogs().length, 0);
-        _assertOffer(workerOfferId, 2, OfferAccess.Permissionless, OfferExecution.Worker, OfferFlow.Worker);
+        _assertOffer(workerOfferId, 2, OfferAccess.Permissionless, OfferExecution.Worker);
     }
 
     function test_MigrationSkipsOffersCreatedWithAnInstanceId() public {
@@ -131,18 +202,16 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
         app.migrateOfferConfigs(ids);
     }
 
-    function _assertOffer(
-        bytes32 offerId,
-        uint64 instanceId,
-        OfferAccess access,
-        OfferExecution execution,
-        OfferFlow legacyFlow
-    ) private view {
+    function _assertOffer(bytes32 offerId, uint64 instanceId, OfferAccess access, OfferExecution execution)
+        private
+        view
+    {
         OfferConfig memory offer = app.getOfferConfigV2(offerId);
         assertEq(offer.instanceId, instanceId);
         assertEq(uint8(offer.access), uint8(access));
         assertEq(uint8(offer.execution), uint8(execution));
-        assertEq(uint8(app.getOfferConfig(offerId).flow), uint8(legacyFlow));
+        // `getOfferConfig` reports access in `flow`, also for a migrated worker offer.
+        assertEq(uint8(app.getOfferConfig(offerId).flow), uint8(access));
     }
 
     function _allOffers() private view returns (bytes32[] memory ids) {

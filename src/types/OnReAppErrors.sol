@@ -60,6 +60,16 @@ error OfferConfigAlreadyExistsError(bytes32 offerConfigId);
 error OfferConfigNotFoundError(bytes32 offerConfigId);
 error OfferConfigDisabledError(bytes32 offerConfigId);
 error OfferConfigNotMigratableError(bytes32 offerConfigId);
+/// @dev The offer is still in its pre-instance-ID form; run `migrateOfferConfigs` first.
+error OfferConfigMigrationRequiredError(bytes32 offerConfigId);
+/// @dev A Whitelisted offer must use Instant execution.
+error UnsupportedOfferExecutionError(bytes32 offerConfigId);
+/// @dev Only Whitelisted offers have a whitelist.
+error OfferNotWhitelistedError(bytes32 offerConfigId);
+/// @dev The trader is not on the Whitelisted offer's whitelist.
+error NotWhitelistedError(bytes32 offerConfigId, address account);
+error WhitelistEntryAlreadyExistsError(bytes32 offerConfigId, address account);
+error WhitelistEntryNotFoundError(bytes32 offerConfigId, address account);
 error FulfillmentRequestAlreadyExistsError(bytes32 fulfillmentRequestId);
 error FulfillmentRequestNotFoundError(bytes32 fulfillmentRequestId);
 error FulfillmentAmountExceedsRemainingError(bytes32 fulfillmentRequestId, uint256 amount, uint256 remaining);

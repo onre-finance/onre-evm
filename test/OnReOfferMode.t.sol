@@ -9,13 +9,14 @@ import "./helpers/OnReAppTestBase.sol";
 
 /// @notice Offers store who may trade (access) separately from how a trade settles (execution).
 contract OnReOfferModeTest is OnReAppTestBase {
-    function test_StoredModesAndTheirLegacyFlow() public view {
-        _assertMode(permissionedOfferId, OfferAccess.Permissioned, OfferExecution.Instant, OfferFlow.Permissioned);
-        _assertMode(permissionlessOfferId, OfferAccess.Permissionless, OfferExecution.Instant, OfferFlow.Permissionless);
-        _assertMode(workerOfferId, OfferAccess.Permissionless, OfferExecution.Worker, OfferFlow.Worker);
+    function test_StoredModesAndTheViewFlowCarriesAccess() public view {
+        _assertMode(permissionedOfferId, OfferAccess.Permissioned, OfferExecution.Instant);
+        _assertMode(permissionlessOfferId, OfferAccess.Permissionless, OfferExecution.Instant);
+        // A worker offer reports its access in `flow`, not the legacy Worker value.
+        _assertMode(workerOfferId, OfferAccess.Permissionless, OfferExecution.Worker);
     }
 
-    function test_CreationEmitsTheLegacyEventAndTheMode() public {
+    function test_CreationEmitsTheAccessInTheCreatedEventAndTheMode() public {
         bytes32 offerId = OnReIds._offerConfigId(address(usd), address(managedToken), 9);
 
         vm.expectEmit(address(app));
@@ -23,7 +24,7 @@ contract OnReOfferModeTest is OnReAppTestBase {
             offerId,
             address(usd),
             address(managedToken),
-            OfferFlow.Permissionless,
+            OfferAccess.Permissionless,
             OfferDirection.AssetToManaged,
             navPermissionlessQuoterId,
             feeConfigId,
@@ -51,8 +52,8 @@ contract OnReOfferModeTest is OnReAppTestBase {
     function test_PermissionedWorkerOfferTakesRequestsWithAnApproval() public {
         bytes32 offerId =
             _make(address(managedToken), address(usd), OfferAccess.Permissioned, OfferExecution.Worker, navQuoterId);
-        // Only access changes what a user must present; the legacy view still calls it a worker offer.
-        assertEq(uint8(app.getOfferConfig(offerId).flow), uint8(OfferFlow.Worker));
+        // Only access changes what a user must present; the view's `flow` reports that access.
+        assertEq(uint8(app.getOfferConfig(offerId).flow), uint8(OfferAccess.Permissioned));
         _depositLiquidity(1_000e6);
         managedToken.mint(user, 100e9);
         ApprovalMessage memory approval = ApprovalMessage({user: user, expiry: uint64(block.timestamp + 1 hours)});
@@ -205,13 +206,10 @@ contract OnReOfferModeTest is OnReAppTestBase {
         );
     }
 
-    function _assertMode(bytes32 offerId, OfferAccess access, OfferExecution execution, OfferFlow legacyFlow)
-        private
-        view
-    {
+    function _assertMode(bytes32 offerId, OfferAccess access, OfferExecution execution) private view {
         OfferConfig memory offer = app.getOfferConfigV2(offerId);
         assertEq(uint8(offer.access), uint8(access));
         assertEq(uint8(offer.execution), uint8(execution));
-        assertEq(uint8(app.getOfferConfig(offerId).flow), uint8(legacyFlow));
+        assertEq(uint8(app.getOfferConfig(offerId).flow), uint8(access));
     }
 }

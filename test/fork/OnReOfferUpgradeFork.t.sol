@@ -177,6 +177,49 @@ contract OnReOfferUpgradeForkTest is Test {
         assertTrue(app.getOfferConfig(USDC_TO_ONYC).exists);
     }
 
+    function test_UpgradeAllowsAWhitelistedOfferOnALivePair() public {
+        if (!forked) {
+            vm.skip(true);
+            return;
+        }
+        _upgrade();
+        OfferConfigView memory live = app.getOfferConfig(USDC_TO_ONYC);
+
+        vm.startPrank(SAFE);
+        bytes32 offerId = app.makeOfferConfig(
+            MakeOfferConfigParams({
+                tokenIn: live.tokenIn,
+                tokenOut: live.tokenOut,
+                instanceId: 101,
+                access: OfferAccess.Whitelisted,
+                execution: OfferExecution.Instant,
+                quoterId: live.quoterId,
+                feeConfigId: live.feeConfigId,
+                proceedsVaultId: live.proceedsVaultId,
+                liquidityVaultId: live.liquidityVaultId,
+                pricerId: bytes32(0)
+            })
+        );
+        app.addToWhitelist(offerId, trader);
+        vm.stopPrank();
+
+        uint256 amount = 1_000 * 10 ** live.tokenInDecimals;
+        _fund(live.tokenIn, live.tokenOut, amount);
+        TakeOfferParams memory params;
+        params.offerConfigId = offerId;
+        params.grossInputAmount = amount;
+        params.deadline = uint64(block.timestamp + 1 hours);
+        vm.prank(trader);
+        assertGt(app.takeOffer(params), 0);
+        assertEq(uint8(app.getOfferConfig(offerId).flow), uint8(OfferAccess.Whitelisted));
+        // No live offer reads as Whitelisted, and none has a whitelist.
+        bytes32[] memory ids = _liveOffers();
+        for (uint256 i; i < ids.length; ++i) {
+            assertTrue(app.getOfferConfigV2(ids[i]).access != OfferAccess.Whitelisted);
+            assertFalse(app.isWhitelisted(ids[i], trader));
+        }
+    }
+
     function _upgrade() private {
         bytes32 upgraderRole = app.UPGRADER_ROLE();
         vm.prank(SAFE);

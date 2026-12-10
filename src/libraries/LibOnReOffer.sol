@@ -49,12 +49,15 @@ library LibOnReOffer {
             _executeCollectedFromUser(params.offerConfigId, offer, params.grossInputAmount, params.minimumAmountOut);
     }
 
+    /// @dev A Whitelisted offer previews only for callers on its whitelist, the accounts that can
+    /// take it. Other access modes preview for anyone.
     function _previewExecution(bytes32 offerConfigId, uint256 grossInputAmount)
         internal
         view
         returns (ExecutionAccounting memory accounting)
     {
         OfferConfig storage offer = LibOnReValidation._requireExecutableOfferConfig(offerConfigId);
+        if (offer.access == OfferAccess.Whitelisted) LibOnReValidation._requireWhitelisted(offerConfigId, msg.sender);
         accounting = _previewExecution(offer, grossInputAmount);
     }
 
@@ -105,6 +108,7 @@ library LibOnReOffer {
         }
         LibOnReQuoter._recordExecution(offer, accounting.netInputAmount, accounting.price);
 
+        // Permissioned and Whitelisted trades settle directly with the caller.
         if (offer.access == OfferAccess.Permissionless) {
             address permissionlessAccount = _requirePermissionlessSettlementAccount(msg.sender);
             LibOnReVault._transferExactTokenAmountFrom(
@@ -153,7 +157,7 @@ library LibOnReOffer {
         emit OfferExecuted(
             offerConfigId,
             recipient,
-            LibOnReValidation._legacyFlow(offer),
+            offer.access,
             accounting.grossInputAmount,
             accounting.feeAmount,
             accounting.netInputAmount,
@@ -213,16 +217,22 @@ library LibOnReOffer {
         }
     }
 
+    /// @dev The trader is `msg.sender`, who pays the input and receives the output: the approval
+    /// must be issued to it, and a Whitelisted offer must list it. A router contract that trades
+    /// for its users is therefore whitelisted itself, as on Solana. An approval is not bound to an
+    /// offer, so it never opens a Whitelisted one, and supplying one there reverts.
     function _validateTakeOfferMode(TakeOfferParams calldata params, OfferConfig storage offer) private view {
         if (offer.execution == OfferExecution.Worker) {
             revert WorkerOfferRequiresFulfillmentRequestError(params.offerConfigId);
         }
-        if (offer.access == OfferAccess.Permissioned) {
+        OfferAccess access = offer.access;
+        if (access == OfferAccess.Permissioned) {
             if (!LibOnReApproval._isValidForUser(msg.sender, params.approval, params.signature)) {
                 revert InvalidApprovalError();
             }
             return;
         }
+        if (access == OfferAccess.Whitelisted) LibOnReValidation._requireWhitelisted(params.offerConfigId, msg.sender);
         if (params.approval.user != address(0) || params.approval.expiry != 0 || params.signature.length != 0) {
             revert InvalidApprovalError();
         }

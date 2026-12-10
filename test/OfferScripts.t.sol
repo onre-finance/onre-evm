@@ -12,6 +12,7 @@ import {DepositLiquidityVault} from "../script/DepositLiquidityVault.s.sol";
 import {OfferConfiguration} from "../script/base/OfferConfiguration.sol";
 import {EnvironmentScript} from "../script/base/EnvironmentScript.sol";
 import {IDiamondProxy} from "../src/generated/IDiamondProxy.sol";
+import {IDiamondCut} from "../src/diamond/contracts/interfaces/IDiamondCut.sol";
 import {ManagedToken} from "../src/ManagedToken.sol";
 import {OnReIds} from "../src/libraries/OnReIds.sol";
 import {
@@ -26,6 +27,7 @@ import {
     ConfigurableVaultKind,
     ExecutionAccounting,
     InitializeParams,
+    MakeOfferConfigParams,
     OfferConfigView,
     OfferAccess,
     OfferExecution,
@@ -148,6 +150,10 @@ contract MigrationScriptHarness is MigrateOfferConfigs {
     function transactionCount() external view returns (uint256) {
         return _txs.length;
     }
+
+    function transactionData(uint256 index) external view returns (bytes memory) {
+        return _txs[index].data;
+    }
 }
 
 contract OfferConfigurationHarness is OfferConfiguration {
@@ -161,6 +167,10 @@ contract OfferConfigurationHarness is OfferConfiguration {
 }
 
 contract OfferScriptsTest is Test, OnReDiamondTestHelper {
+    bytes32 private constant APP_STORAGE_LOCATION = 0x31164558df59313d3ca3903acf513b2eda293f9424839a72cebf9d8c78813700;
+    /// @dev `offerConfigs` is the seventh member of `LibOnReStorage.AppStorage`.
+    uint256 private constant OFFER_CONFIGS_MEMBER_INDEX = 6;
+
     IDiamondProxy internal app;
     ManagedToken internal managed;
     MockUsd internal usdc;
@@ -240,7 +250,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "none",
-                    true
+                    true,
+                    new address[](0)
                 )
             );
         config.offers
@@ -258,7 +269,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "none",
-                    true
+                    true,
+                    new address[](0)
                 )
             );
         setupScript = new OfferScriptHarness();
@@ -274,8 +286,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         assertEq(a.quoterId, b.quoterId);
         assertEq(a.liquidityVaultId, bytes32(0));
         assertEq(b.liquidityVaultId, bytes32(0));
-        assertEq(uint8(a.flow), uint8(OfferFlow.Permissionless));
-        assertEq(uint8(b.flow), uint8(OfferFlow.Permissionless));
+        assertEq(uint8(a.flow), uint8(OfferAccess.Permissionless));
+        assertEq(uint8(b.flow), uint8(OfferAccess.Permissionless));
         Pricer memory pricer = app.getPricer(OnReIds._usdPricerId(address(managed)));
         assertEq(pricer.vectorCount, 1);
         assertEq(pricer.vectors[0].baseTime, config.pricers[0].vector.baseTime);
@@ -554,7 +566,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "none",
-                    true
+                    true,
+                    new address[](0)
                 )
             );
         config.offers
@@ -572,7 +585,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "liquidity",
-                    true
+                    true,
+                    new address[](0)
                 )
             );
         setupScript.configure(environment, config);
@@ -580,8 +594,10 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         bytes32 permissioned =
             OnReIds._offerConfigId(address(usdc), address(managed), uint64(uint8(OfferFlow.Permissioned)));
         bytes32 worker = OnReIds._offerConfigId(address(managed), address(usdg), uint64(uint8(OfferFlow.Worker)));
-        assertEq(uint8(app.getOfferConfig(permissioned).flow), uint8(OfferFlow.Permissioned));
-        assertEq(uint8(app.getOfferConfig(worker).flow), uint8(OfferFlow.Worker));
+        assertEq(uint8(app.getOfferConfig(permissioned).flow), uint8(OfferAccess.Permissioned));
+        // `flow` carries access: the legacy `worker` key is a permissionless worker offer.
+        assertEq(uint8(app.getOfferConfig(worker).flow), uint8(OfferAccess.Permissionless));
+        assertEq(uint8(app.getOfferConfigV2(worker).execution), uint8(OfferExecution.Worker));
         assertEq(app.getOfferConfig(worker).tokenIn, address(managed));
         assertEq(
             app.getOfferConfig(worker).liquidityVaultId,
@@ -649,7 +665,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         config.offers[0].access = OfferAccess.Permissioned;
         setupScript.configure(environment, config);
         setupScript.run();
-        assertEq(uint8(app.getOfferConfig(_offer(address(usdc))).flow), uint8(OfferFlow.Permissioned));
+        assertEq(uint8(app.getOfferConfig(_offer(address(usdc))).flow), uint8(OfferAccess.Permissioned));
     }
 
     function test_CreateWorkerBuyOffer() public {
@@ -659,7 +675,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         setupScript.configure(environment, config);
         setupScript.run();
         OfferConfigView memory offer = app.getOfferConfig(_offer(address(usdc)));
-        assertEq(uint8(offer.flow), uint8(OfferFlow.Worker));
+        assertEq(uint8(offer.flow), uint8(OfferAccess.Permissionless));
+        assertEq(uint8(app.getOfferConfigV2(_offer(address(usdc))).execution), uint8(OfferExecution.Worker));
         assertEq(uint8(offer.direction), uint8(OfferDirection.AssetToManaged));
     }
 
@@ -773,7 +790,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "none",
-                    true
+                    true,
+                    new address[](0)
                 )
             );
         setupScript.configure(environment, config);
@@ -968,7 +986,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "liquidity",
-                    true
+                    true,
+                    new address[](0)
                 )
             );
     }
@@ -1079,6 +1098,78 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         reader.parse(_offerJson('"instanceId":2,"access":"permissionless","execution":"typo"'));
     }
 
+    function test_ParserReadsAWhitelistedOfferAndItsWhitelist() public {
+        OfferConfigurationHarness reader = new OfferConfigurationHarness();
+        OfferConfiguration.OfferDefinition memory offer = reader.parse(
+            _offerJson(
+                '"instanceId":9,"access":"whitelisted","execution":"instant","whitelist":["0x0000000000000000000000000000000000000003","0x0000000000000000000000000000000000000004"]'
+            )
+        )
+        .offers[0];
+        assertEq(uint8(offer.access), uint8(OfferAccess.Whitelisted));
+        assertEq(offer.whitelist.length, 2);
+        assertEq(offer.whitelist[0], address(3));
+        assertEq(offer.whitelist[1], address(4));
+
+        // The key is optional, and existing entries without it read an empty whitelist.
+        offer = reader.parse(_offerJson('"instanceId":9,"access":"whitelisted","execution":"instant"')).offers[0];
+        assertEq(offer.whitelist.length, 0);
+        offer = reader.parse(_offerJson('"flow":"worker"')).offers[0];
+        assertEq(offer.whitelist.length, 0);
+    }
+
+    function test_ParserRejectsAWhitelistOutsideWhitelistedInstantOffers() public {
+        OfferConfigurationHarness reader = new OfferConfigurationHarness();
+
+        vm.expectRevert("Only whitelisted offers have a whitelist");
+        reader.parse(
+            _offerJson(
+                '"instanceId":9,"access":"permissioned","execution":"instant","whitelist":["0x0000000000000000000000000000000000000003"]'
+            )
+        );
+        // The key is rejected even when empty.
+        vm.expectRevert("Only whitelisted offers have a whitelist");
+        reader.parse(_offerJson('"instanceId":9,"access":"permissionless","execution":"instant","whitelist":[]'));
+        vm.expectRevert("Whitelisted offers require instant execution");
+        reader.parse(_offerJson('"instanceId":9,"access":"whitelisted","execution":"worker"'));
+        // The legacy flow key has no whitelisted form.
+        vm.expectRevert("Unknown offer flow");
+        reader.parse(_offerJson('"flow":"whitelisted"'));
+    }
+
+    function test_SetupCreatesAWhitelistedOfferAndAddsItsAccounts() public {
+        address router = makeAddr("router");
+        config.offers[0].instanceId = 9;
+        config.offers[0].access = OfferAccess.Whitelisted;
+        config.offers[0].quoter = "nav-permissionless";
+        config.offers[0].whitelist = new address[](2);
+        config.offers[0].whitelist[0] = user;
+        config.offers[0].whitelist[1] = router;
+        setupScript.configure(environment, config);
+        setupScript.run();
+
+        bytes32 offerId = OnReIds._offerConfigId(address(usdc), address(managed), 9);
+        assertEq(uint8(app.getOfferConfigV2(offerId).access), uint8(OfferAccess.Whitelisted));
+        assertTrue(app.isWhitelisted(offerId, user));
+        assertTrue(app.isWhitelisted(offerId, router));
+        bytes memory expected = abi.encodeCall(IDiamondProxy.addToWhitelist, (offerId, router));
+        bool prepared;
+        for (uint256 i; i < setupScript.transactionCount(); ++i) {
+            if (keccak256(setupScript.transactionData(i)) == keccak256(expected)) prepared = true;
+        }
+        assertTrue(prepared);
+
+        // A listed account is not added again, and an entry the config drops is kept.
+        setupScript.run();
+        assertEq(setupScript.transactionCount(), 0);
+        config.offers[0].whitelist = new address[](1);
+        config.offers[0].whitelist[0] = user;
+        setupScript.configure(environment, config);
+        setupScript.run();
+        assertEq(setupScript.transactionCount(), 0);
+        assertTrue(app.isWhitelisted(offerId, router));
+    }
+
     function test_RejectExistingOfferWithDifferentMode() public {
         setupScript.run();
         // Same pair and instance ID as the live permissionless offer.
@@ -1087,6 +1178,142 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
 
         vm.expectRevert("Existing offer mode differs; choose another instanceId");
         setupScript.run();
+    }
+
+    function test_SetupRefusesAnUnmigratedLegacyWorkerOfferDeclaredWhitelisted() public {
+        setupScript.run();
+        // A permissionless worker offer at instance 2 of the USDC buy pair, as the legacy
+        // layout stored it: flow 2 in the access byte, no instance ID, Instant execution.
+        OfferConfigView memory live = app.getOfferConfig(_offer(address(usdc)));
+        bytes32 legacyId = app.makeOfferConfig(
+            MakeOfferConfigParams({
+                tokenIn: address(usdc),
+                tokenOut: address(managed),
+                instanceId: 2,
+                access: OfferAccess.Permissionless,
+                execution: OfferExecution.Worker,
+                quoterId: live.quoterId,
+                feeConfigId: live.feeConfigId,
+                proceedsVaultId: live.proceedsVaultId,
+                liquidityVaultId: bytes32(0),
+                pricerId: bytes32(0)
+            })
+        );
+        app.setOfferConfigEnabled(legacyId, false);
+        _storeLegacyFirstSlot(legacyId, address(usdc), OfferFlow.Worker);
+        assertEq(uint8(app.getOfferConfigV2(legacyId).access), uint8(OfferAccess.Whitelisted));
+
+        // The config declares a whitelisted, enabled offer at that ID, with no whitelist.
+        config.offers[0].instanceId = 2;
+        config.offers[0].access = OfferAccess.Whitelisted;
+        setupScript.configure(environment, config);
+        vm.expectRevert("Existing offer is not migrated; run migrateOfferConfigs first");
+        setupScript.run();
+        assertFalse(app.getOfferConfig(legacyId).enabled);
+
+        // Once migrated it is a permissionless worker offer, and the mode check names the mistake.
+        bytes32[] memory ids = new bytes32[](1);
+        ids[0] = legacyId;
+        app.migrateOfferConfigs(ids);
+        vm.expectRevert("Existing offer mode differs; choose another instanceId");
+        setupScript.run();
+    }
+
+    function test_SetupAcceptsMigratedAndInstanceZeroLegacyOffers() public {
+        config.offers[0].instanceId = 0;
+        config.offers[0].access = OfferAccess.Permissioned;
+        setupScript.configure(environment, config);
+        setupScript.run();
+        // Instance 0 offers were stored identically by the legacy layout and need no migration.
+        bytes32 permissionedId = OnReIds._offerConfigId(address(usdc), address(managed), 0);
+        _storeLegacyFirstSlot(permissionedId, address(usdc), OfferFlow.Permissioned);
+        setupScript.run();
+        assertEq(setupScript.transactionCount(), 0);
+
+        // A legacy permissionless offer is accepted again once migrated.
+        _storeLegacyFirstSlot(_offer(address(usdg)), address(usdg), OfferFlow.Permissionless);
+        vm.expectRevert("Existing offer is not migrated; run migrateOfferConfigs first");
+        setupScript.run();
+        bytes32[] memory ids = new bytes32[](1);
+        ids[0] = _offer(address(usdg));
+        app.migrateOfferConfigs(ids);
+        setupScript.run();
+        assertEq(setupScript.transactionCount(), 0);
+    }
+
+    function test_MigrationScriptPreparesTheCallBeforeTheCut() public {
+        setupScript.run();
+        _storeLegacyFirstSlot(_offer(address(usdc)), address(usdc), OfferFlow.Permissionless);
+        // A Diamond before the cut has no `migrateOfferConfigs`.
+        bytes4[] memory selectors = new bytes4[](1);
+        selectors[0] = IDiamondProxy.migrateOfferConfigs.selector;
+        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](1);
+        cut[0] = IDiamondCut.FacetCut({
+            facetAddress: address(0), action: IDiamondCut.FacetCutAction.Remove, functionSelectors: selectors
+        });
+        IDiamondCut(address(app)).diamondCut(cut, address(0), "");
+
+        MigrationScriptHarness migration = new MigrationScriptHarness();
+        migration.configure(environment, config);
+        migration.run();
+
+        bytes32[] memory ids = new bytes32[](2);
+        ids[0] = _offer(address(usdc));
+        ids[1] = _offer(address(usdg));
+        assertEq(migration.transactionCount(), 1);
+        assertEq(migration.transactionData(0), abi.encodeCall(IDiamondProxy.migrateOfferConfigs, (ids)));
+        // Not simulated: the legacy offer still has no stored instance ID.
+        assertEq(app.getOfferConfigV2(ids[0]).instanceId, 0);
+    }
+
+    function test_MigrationScriptSkipsOffersNotYetCreated() public {
+        setupScript.run();
+        config.offers
+            .push(
+                OfferConfiguration.OfferDefinition(
+                    "usdc-to-onyc-whitelisted",
+                    address(managed),
+                    address(usdc),
+                    OfferDirection.AssetToManaged,
+                    9,
+                    OfferAccess.Whitelisted,
+                    OfferExecution.Instant,
+                    "onyc-usd",
+                    "nav-permissionless",
+                    "buy-fee",
+                    "proceeds",
+                    "none",
+                    true,
+                    new address[](0)
+                )
+            );
+        MigrationScriptHarness migration = new MigrationScriptHarness();
+        migration.configure(environment, config);
+        migration.run();
+
+        bytes32[] memory ids = new bytes32[](2);
+        ids[0] = _offer(address(usdc));
+        ids[1] = _offer(address(usdg));
+        assertEq(migration.transactionCount(), 1);
+        assertEq(migration.transactionData(0), abi.encodeCall(IDiamondProxy.migrateOfferConfigs, (ids)));
+    }
+
+    function test_MigrationScriptStopsWhenNoConfiguredOfferExists() public {
+        MigrationScriptHarness migration = new MigrationScriptHarness();
+        migration.configure(environment, config);
+        vm.expectRevert("No configured offer exists on chain; nothing to migrate");
+        migration.run();
+    }
+
+    function _storeLegacyFirstSlot(bytes32 offerId, address tokenIn, OfferFlow flow) private {
+        vm.store(
+            address(app),
+            keccak256(abi.encode(offerId, uint256(APP_STORAGE_LOCATION) + OFFER_CONFIGS_MEMBER_INDEX)),
+            bytes32(
+                uint256(uint160(tokenIn)) | uint256(uint8(flow)) << 160 | uint256(uint8(OfferDirection.AssetToManaged))
+                << 168
+            )
+        );
     }
 
     function test_MigrationScriptCoversEveryConfiguredOffer() public {

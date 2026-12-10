@@ -58,7 +58,7 @@ library LibOnReView {
         OfferConfig storage offer = LibOnReValidation._requireOfferConfig(offerConfigId);
         return OfferConfigView({
             tokenIn: offer.tokenIn,
-            flow: LibOnReValidation._legacyFlow(offer),
+            flow: offer.access,
             direction: offer.direction,
             quoterId: offer.quoterId,
             feeConfigId: offer.feeConfigId,
@@ -74,6 +74,12 @@ library LibOnReView {
 
     function _getOfferConfigV2(bytes32 offerConfigId) internal view returns (OfferConfig memory) {
         return LibOnReValidation._requireOfferConfig(offerConfigId);
+    }
+
+    /// @dev False for any account of an offer that is not Whitelisted or does not exist: only
+    /// Whitelisted offers can hold entries.
+    function _isWhitelisted(bytes32 offerConfigId, address account) internal view returns (bool) {
+        return LibOnReValidation._isWhitelisted(offerConfigId, account);
     }
 
     function _getFulfillmentRequest(bytes32 fulfillmentRequestId) internal view returns (FulfillmentRequest memory) {

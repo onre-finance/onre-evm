@@ -166,6 +166,7 @@ abstract contract OfferSetup is OfferConfiguration {
                 pricerId: bytes32(0)
             });
             bytes32 offerId = _ensureOffer(params, definition.enabled);
+            _ensureWhitelist(offerId, definition.whitelist);
             console.log("Offer:", definition.name);
             console.log("Enabled:", definition.enabled);
             _log("Offer ID", offerId);
@@ -327,8 +328,12 @@ abstract contract OfferSetup is OfferConfiguration {
         if (!_exists(abi.encodeCall(IDiamondProxy.getOfferConfig, (offerId)), OfferConfigNotFoundError.selector)) {
             _makeOfferConfig(params);
         }
-        // An instance ID already taken by an offer with other modes is a config mistake, not an update.
         OfferConfig memory stored = app.getOfferConfigV2(offerId);
+        // A legacy offer read before `migrateOfferConfigs` has instance 0 stored under another
+        // instance's ID, and its access byte may hold a legacy flow: a Worker offer reads as
+        // Whitelisted + Instant. Its stored modes cannot be compared until it is migrated.
+        require(stored.instanceId == params.instanceId, "Existing offer is not migrated; run migrateOfferConfigs first");
+        // An instance ID already taken by an offer with other modes is a config mistake, not an update.
         require(
             stored.access == params.access && stored.execution == params.execution,
             "Existing offer mode differs; choose another instanceId"
@@ -359,6 +364,15 @@ abstract contract OfferSetup is OfferConfiguration {
         if (enabled && !existing.enabled) _setOfferConfigEnabled(offerId, true);
         OfferConfigView memory offer = app.getOfferConfig(offerId);
         require(offer.enabled == enabled && _matches(offer, params), "Offer verification failed");
+    }
+
+    /// @dev Adds the configured accounts missing from the offer's whitelist. Entries on-chain that
+    /// the config does not list are kept: removal is a separate, deliberate boss call.
+    function _ensureWhitelist(bytes32 offerId, address[] memory accounts) private {
+        for (uint256 i; i < accounts.length; ++i) {
+            if (!IDiamondProxy(diamond).isWhitelisted(offerId, accounts[i])) _addToWhitelist(offerId, accounts[i]);
+            require(IDiamondProxy(diamond).isWhitelisted(offerId, accounts[i]), "Whitelist verification failed");
+        }
     }
 
     /// @dev Execution compares a fee config with the decimals the offer stored at creation, so an

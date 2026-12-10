@@ -13,8 +13,9 @@ sources, and derives deployment and upgrade cuts from the same ABIs.
 The implemented scope intentionally contains:
 
 - one pricing denomination: `Usd`;
-- two access modes, `Permissioned` and `Permissionless`, and two execution modes,
-  `Instant` and `Worker`, chosen independently per offer;
+- three access modes, `Permissioned`, `Permissionless` and `Whitelisted`, and two
+  execution modes, `Instant` and `Worker`, chosen per offer (`Whitelisted` offers are
+  `Instant` only);
 - the stateless quoter kind `Nav` (with its deprecated alias `NavPermissionless`), plus the stateful
   proprietary automated market maker kind, `PropAmm` (Prop AMM);
 - per-token Buffer state, accrual, settlement, and managed-token supply-change
@@ -54,6 +55,7 @@ flowchart TB
     subgraph Configuration["Reusable offer configuration"]
         FeeConfig["<b>FeeConfig</b><br/>instance ID<br/>basis points<br/>minimum input-token fee<br/>feeVaultId<br/>enabled<br/>tokenDecimals (0 = unbound)"]
         OfferConfig["<b>OfferConfig</b><br/>ID = hash(tokenIn, tokenOut, instanceId)<br/>tokenIn and tokenOut<br/>access, execution and derived direction<br/>quoterId and feeConfigId<br/>proceedsVaultId<br/>optional liquidityVaultId<br/>enabled"]
+        Whitelist["<b>Offer whitelist</b><br/>Whitelisted offers only<br/>offerConfigId -> account -> listed"]
     end
 
     subgraph Custody["Diamond custody and logical vault accounting"]
@@ -64,7 +66,7 @@ flowchart TB
     end
 
     subgraph Runtime["Runtime execution"]
-        TakeOffer["<b>takeOffer</b><br/>loads access and execution from OfferConfig<br/>Permissioned: approval required<br/>Permissionless: approval empty<br/>Worker execution: direct execution rejected<br/>minimum output and deadline enforced"]
+        TakeOffer["<b>takeOffer</b><br/>loads access and execution from OfferConfig<br/>Permissioned: approval required<br/>Permissionless: approval empty<br/>Whitelisted: caller on the offer's whitelist, approval empty<br/>Worker execution: direct execution rejected<br/>minimum output and deadline enforced"]
         SettlementAccount["<b>Permissionless settlement account</b><br/>boss configured<br/>max token allowances to Diamond<br/>transient hop with zero retained inventory"]
         Request["<b>FulfillmentRequest</b><br/>ID = offer + user + request ID<br/>escrowed gross input<br/>partially filled by worker"]
         Fulfill["<b>fulfillWorkerRequest</b><br/>WORKER_ROLE required<br/>current USD price and fee<br/>partial or complete fill"]
@@ -83,6 +85,8 @@ flowchart TB
     OfferConfig -->|"proceedsVaultId"| ProceedsVault
     OfferConfig -->|"liquidityVaultId"| LiquidityVault
     FeeConfig -->|"feeVaultId"| FeeVault
+    Whitelist -->|"offerConfigId"| OfferConfig
+    Whitelist -.->|"caller must be listed"| TakeOffer
 
     TakeOffer -->|"loads instant-execution configuration"| OfferConfig
     AppConfig -.->|"kill switch and approval"| TakeOffer
@@ -99,6 +103,7 @@ flowchart TB
     Roles -.->|"DEFAULT_ADMIN_ROLE"| PropAmm
     Roles -.->|"DEFAULT_ADMIN_ROLE"| FeeConfig
     Roles -.->|"DEFAULT_ADMIN_ROLE"| OfferConfig
+    Roles -.->|"DEFAULT_ADMIN_ROLE"| Whitelist
     Roles -.->|"DEFAULT_ADMIN_ROLE"| TokenConfig
     Roles -.->|"DEFAULT_ADMIN_ROLE"| FeeVault
     Roles -.->|"DEFAULT_ADMIN_ROLE"| ProceedsVault
@@ -174,7 +179,9 @@ Offers created before instance IDs hashed their flow in the position that now
 holds the instance ID. Both encode as one word, so those offers keep their ID as
 the instance equal to their old flow ordinal: `Permissioned` is instance 0,
 `Permissionless` instance 1, and `Worker` instance 2. New offers on such a pair
-must use another instance ID.
+must use another instance ID. Their access byte also held the flow: `0` and `1`
+mean the same access today, but a legacy Worker offer's `2` reads as `Whitelisted`
+until `migrateOfferConfigs` rewrites it (see `DEPLOYMENT.md`).
 
 Direction is derived from which token is a registered managed token:
 
@@ -212,12 +219,16 @@ enabled, because every mint and burn accrues BUFFER at the canonical price.
 ## Access and execution
 
 Access decides who may trade; execution decides how the trade settles. Every
-combination is supported, in either direction, with any quoter.
+combination below is supported, in either direction, with any quoter. A
+`Whitelisted` offer with `Worker` execution is rejected at creation with
+`UnsupportedOfferExecutionError(offerConfigId)`: worker requests are never checked
+against a whitelist, so such an offer could not be used. Solana rejects it the same way.
 
 | Access | Execution | Entry point | Approval |
 | --- | --- | --- | --- |
 | `Permissioned` | `Instant` | `takeOffer` | valid approver signature for the caller |
 | `Permissionless` | `Instant` | `takeOffer` | approval fields must be empty |
+| `Whitelisted` | `Instant` | `takeOffer` | caller on the offer's whitelist; approval fields must be empty |
 | `Permissioned` | `Worker` | `createFulfillmentRequestWithApproval` | valid approver signature for the caller, checked at creation |
 | `Permissionless` | `Worker` | `createFulfillmentRequest` | none |
 
@@ -229,30 +240,81 @@ cadence dampening after the NAV result.
 `OfferConfig`, and prices from the offer's Pricer: the selected instance, or the
 canonical USD Pricer of the route's managed token. The caller does not choose an
 execution path or Pricer independently of that configuration. Permissioned offers require the embedded approval message and
-signature. Permissionless offers require both to be empty. Offers with Worker
+signature. Permissionless offers require both to be empty. Whitelisted offers require the
+caller to be on the offer's whitelist and both approval fields to be empty. Offers with Worker
 execution reject `takeOffer` and use the escrowed fulfillment-request path, where
 the worker fills the request, possibly in parts, at the price and fee current at
 each fill. An approval gates request creation only; fills and cancellation need
 none.
 
-### Legacy flow in views and events
+### Whitelisted offers
+
+A `Whitelisted` offer trades only for the accounts the boss has put on that
+offer's whitelist, as on Solana. The boss (`DEFAULT_ADMIN_ROLE`, the role of every
+other offer setting) manages it:
+
+- `addToWhitelist(offerConfigId, account)` lists `account` and emits
+  `OfferWhitelistEntryAdded(offerConfigId, account)`.
+- `removeFromWhitelist(offerConfigId, account)` removes it and emits
+  `OfferWhitelistEntryRemoved(offerConfigId, account)`.
+- `isWhitelisted(offerConfigId, account)` reads an entry. It is false for any
+  account of an offer that is not Whitelisted or does not exist.
+
+Both setters revert with `OfferConfigNotFoundError` for a missing offer and with
+`OfferNotWhitelistedError(offerConfigId)` for an offer of another access mode.
+Like Solana, where an entry is an account that `add_to_whitelist` creates and
+`remove_from_whitelist` closes, adding a listed account reverts with
+`WhitelistEntryAlreadyExistsError` and removing an absent one with
+`WhitelistEntryNotFoundError`. The zero address is rejected with `ZeroAddressError`,
+because it can never be a caller. `addToWhitelist` also refuses an offer still in
+its pre-instance-ID form with `OfferConfigMigrationRequiredError`; see the upgrade
+notes in `DEPLOYMENT.md`. An entry belongs to one offer: it opens neither another
+offer on the same pair nor the reverse route, and it stays in place while the
+offer is disabled.
+
+The whitelisted account is the `takeOffer` caller (`msg.sender`), the account that
+pays the input and receives the output, which is also the account a permissioned
+approval must name. A router contract that trades for its users is whitelisted
+itself, and its entry does not open the offer to those users calling directly.
+This is Solana's model, where the entry's `user` is whoever signs `take_offer`,
+a wallet or a router PDA trading through CPI. A caller that is not listed gets
+`NotWhitelistedError(offerConfigId, caller)`. An approval is not bound to an
+offer, so it never opens a Whitelisted one, and a listed caller that sends any
+approval field gets `InvalidApprovalError`. Solana ignores an approval sent to a
+whitelisted offer instead of rejecting it; here it is rejected, as on a
+Permissionless offer.
+
+`previewExecution` on a Whitelisted offer answers only listed callers and reverts
+with `NotWhitelistedError` for others, so an integrator quoting through `eth_call`
+must send it from its listed address. Previews of other access modes stay open to
+anyone. Worker requests never reach a Whitelisted offer, because it never has
+Worker execution.
+
+A Whitelisted trade settles directly with the caller, as a permissioned one does,
+and pays the offer's own fee config: the same fee and output as a permissioned
+offer with the same references. Solana's "charges only the base fee" means the
+same: its fee does not depend on access either.
+
+### Access in the legacy views and events
 
 `getOfferConfig`, `OfferConfigCreated`, and `OfferExecuted` keep their original
-shape and still report a three-way `flow`, derived from the stored modes:
+shape: the `flow` word and its `uint8` encoding are where they were, so event
+topics and decoders are unchanged. That word now carries the offer's
+`OfferAccess`, not a three-way flow:
 
 | Stored modes | Reported `flow` |
 | --- | --- |
-| `Permissioned` + `Instant` | `Permissioned` |
-| `Permissionless` + `Instant` | `Permissionless` |
-| any access + `Worker` | `Worker` |
+| `Permissioned` + any execution | `0` (`Permissioned`) |
+| `Permissionless` + any execution | `1` (`Permissionless`) |
+| `Whitelisted` + `Instant` | `2` (`Whitelisted`) |
 
-A permissioned worker offer therefore reads as `Worker`. `getOfferConfigV2`
-returns the stored offer with `instanceId`, `access`, and `execution`, and
-`OfferConfigModeSet` carries the same three values when an offer is created or
-migrated.
+`2` used to mean a worker offer. A worker offer now reports its access there.
+`getOfferConfigV2` returns the stored offer with `instanceId`, `access`, and
+`execution`, and `OfferConfigModeSet` carries the same three values when an offer
+is created or migrated.
 
-Permissioned execution transfers input from the user to the Diamond and output
-from the Diamond or mint directly to the user. Permissionless execution instead
+Permissioned and whitelisted execution transfers input from the user to the
+Diamond and output from the Diamond or mint directly to the user. Permissionless execution instead
 uses the globally configured settlement account for both token legs:
 
 ```text
@@ -423,8 +485,9 @@ Cancellation returns only the unfilled input.
 - `OnRePricerFacet` configures USD Pricers and embedded vectors.
 - `OnReQuoterFacet` configures NAV and pair-bound Prop AMM instances.
 - `OnReOfferFacet` delegates FeeConfig policy to `LibOnReFeeConfig`,
-  OfferConfig lifecycle to `LibOnReOfferConfig`, and runtime execution to
-  `LibOnReOffer`; it also exposes the canonical gross-input execution preview.
+  OfferConfig lifecycle and offer whitelists to `LibOnReOfferConfig`, and runtime
+  execution to `LibOnReOffer`; it also exposes the canonical gross-input execution
+  preview.
 - `OnReFulfillmentFacet` owns worker request creation, partial fulfillment, and
   cancellation.
 - `OnReConfigurableVaultFacet` owns reusable vault instances, deposits,

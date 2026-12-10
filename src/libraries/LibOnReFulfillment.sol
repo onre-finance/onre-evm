@@ -36,6 +36,7 @@ library LibOnReFulfillment {
         OfferConfig storage offer = LibOnReValidation._requireExecutableOfferConfig(offerConfigId);
         _requireWorkerExecution(offer);
         // A permissioned offer only takes requests through `_createFulfillmentRequestWithApproval`.
+        // A Whitelisted offer never has Worker execution, and is rejected here regardless.
         if (offer.access != OfferAccess.Permissionless) revert InvalidApprovalError();
         fulfillmentRequestId = _escrowRequest(offerConfigId, offer, requestId, inputAmount);
     }

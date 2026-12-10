@@ -2,6 +2,7 @@
 pragma solidity 0.8.35;
 
 import {Vm} from "forge-std/Vm.sol";
+import "../src/types/OnReAppEvents.sol";
 import "../src/types/OnReTypes.sol";
 import {OnReIds} from "../src/libraries/OnReIds.sol";
 import "./helpers/OnReAppTestBase.sol";
@@ -24,6 +25,8 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
     uint256 private constant OFFER_CONFIGS_MEMBER_INDEX = 6;
 
     bytes32 private constant OFFER_EXECUTED_TOPIC = 0xe97aa63f080aafac8f3fec798a034ae24510afd7ee9d260de1ba87a74b488a63;
+    bytes32 private constant OFFER_CONFIG_CREATED_TOPIC =
+        0x31e9ba6df02f513baaffb3144815580e6377084abf68add3cae67b75571a5c5c;
 
     function test_LiveMainnetOfferIdsAreStable() public pure {
         assertEq(_legacyOfferId(USDC, ONYC, OfferFlow.Permissionless), USDC_TO_ONYC_OFFER_ID);
@@ -97,9 +100,34 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
     }
 
     function test_GetOfferConfigReturnsTheLegacyTwelveWordShape() public view {
-        _assertLegacyOfferView(permissionedOfferId, address(usd), address(managedToken), OfferFlow.Permissioned);
-        _assertLegacyOfferView(permissionlessOfferId, address(usd), address(managedToken), OfferFlow.Permissionless);
-        _assertLegacyOfferView(workerOfferId, address(managedToken), address(usd), OfferFlow.Worker);
+        // The second word, which held the legacy flow, carries the offer's access.
+        _assertLegacyOfferView(
+            permissionedOfferId, address(usd), address(managedToken), OfferAccess.Permissioned, navQuoterId
+        );
+        _assertLegacyOfferView(
+            permissionlessOfferId,
+            address(usd),
+            address(managedToken),
+            OfferAccess.Permissionless,
+            navPermissionlessQuoterId
+        );
+        _assertLegacyOfferView(
+            workerOfferId, address(managedToken), address(usd), OfferAccess.Permissionless, navQuoterId
+        );
+    }
+
+    function test_OfferEventTopicsAreStable() public pure {
+        // Carrying `OfferAccess` instead of the legacy `OfferFlow` keeps the `uint8` signature.
+        assertEq(
+            keccak256("OfferConfigCreated(bytes32,address,address,uint8,uint8,bytes32,bytes32,bytes32,bytes32)"),
+            OFFER_CONFIG_CREATED_TOPIC
+        );
+        assertEq(OfferConfigCreated.selector, OFFER_CONFIG_CREATED_TOPIC);
+        assertEq(
+            keccak256("OfferExecuted(bytes32,address,uint8,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"),
+            OFFER_EXECUTED_TOPIC
+        );
+        assertEq(OfferExecuted.selector, OFFER_EXECUTED_TOPIC);
     }
 
     function test_OfferExecutedKeepsItsTopicsAndFlowValue() public {
@@ -122,7 +150,13 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         assertTrue(found);
     }
 
-    function _assertLegacyOfferView(bytes32 offerId, address tokenIn, address tokenOut, OfferFlow flow) private view {
+    function _assertLegacyOfferView(
+        bytes32 offerId,
+        address tokenIn,
+        address tokenOut,
+        OfferAccess access,
+        bytes32 quoterId
+    ) private view {
         (bool ok, bytes memory data) = address(app).staticcall(abi.encodeWithSelector(0x87982501, offerId));
         assertTrue(ok);
         assertEq(data.length, 12 * 32);
@@ -144,9 +178,9 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         );
         bool isBuy = tokenOut == address(managedToken);
         assertEq(viewTokenIn, tokenIn);
-        assertEq(viewFlow, uint8(flow));
+        assertEq(viewFlow, uint8(access));
         assertEq(viewDirection, uint8(isBuy ? OfferDirection.AssetToManaged : OfferDirection.ManagedToAsset));
-        assertEq(viewQuoterId, flow == OfferFlow.Permissionless ? navPermissionlessQuoterId : navQuoterId);
+        assertEq(viewQuoterId, quoterId);
         assertEq(viewFeeConfigId, feeConfigId);
         assertEq(viewProceedsVaultId, proceedsVaultId);
         assertEq(viewLiquidityVaultId, liquidityVaultId);

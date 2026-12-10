@@ -6,7 +6,6 @@ import {
     OfferAccess,
     OfferDirection,
     OfferExecution,
-    OfferFlow,
     PricingDenomination,
     QuoterKind
 } from "./OnReTypes.sol";
@@ -63,18 +62,20 @@ event FeeConfigEnabledSet(bytes32 indexed feeConfigId, bool enabled);
 /// @dev Emitted once per fee config, when it is bound to an input-token decimals value.
 event FeeConfigTokenDecimalsSet(bytes32 indexed feeConfigId, uint8 tokenDecimals);
 
+/// @dev `flow` carries the offer's `OfferAccess`, in the position and under the name that held
+/// the legacy flow. The topic is unchanged: both encode as `uint8`.
 event OfferConfigCreated(
     bytes32 indexed offerConfigId,
     address indexed tokenIn,
     address indexed tokenOut,
-    OfferFlow flow,
+    OfferAccess flow,
     OfferDirection direction,
     bytes32 quoterId,
     bytes32 feeConfigId,
     bytes32 proceedsVaultId,
     bytes32 liquidityVaultId
 );
-/// @dev Emitted next to `OfferConfigCreated`, whose legacy `flow` cannot express every mode.
+/// @dev Emitted next to `OfferConfigCreated`, which does not carry the instance ID or execution.
 event OfferConfigModeSet(
     bytes32 indexed offerConfigId, uint64 instanceId, OfferAccess access, OfferExecution execution
 );
@@ -89,10 +90,15 @@ event OfferConfigEnabledSet(bytes32 indexed offerConfigId, bool enabled);
 event OfferPressureQuoterSet(bytes32 indexed offerConfigId, bytes32 previousPressureQuoterId, bytes32 pressureQuoterId);
 /// @dev Zero means the managed token's canonical USD Pricer.
 event OfferPricerSet(bytes32 indexed offerConfigId, bytes32 previousPricerId, bytes32 pricerId);
+/// @dev `account` can now take the Whitelisted offer.
+event OfferWhitelistEntryAdded(bytes32 indexed offerConfigId, address indexed account);
+/// @dev `account` can no longer take the Whitelisted offer.
+event OfferWhitelistEntryRemoved(bytes32 indexed offerConfigId, address indexed account);
+/// @dev `flow` carries the offer's `OfferAccess`, as in `OfferConfigCreated`; the topic is unchanged.
 event OfferExecuted(
     bytes32 indexed offerConfigId,
     address indexed user,
-    OfferFlow indexed flow,
+    OfferAccess indexed flow,
     uint256 grossInputAmount,
     uint256 feeAmount,
     uint256 netInputAmount,

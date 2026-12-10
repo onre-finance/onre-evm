@@ -2,6 +2,7 @@
 pragma solidity 0.8.35;
 
 import {OnReIds} from "../../src/libraries/OnReIds.sol";
+import {MAX_TOKEN_DECIMALS} from "../../src/libraries/OnReConstants.sol";
 import {OnReOps} from "./OnReOps.sol";
 import {
     ConfigurableVaultKind,
@@ -53,6 +54,8 @@ abstract contract OfferConfiguration is OnReOps {
         uint16 basisPoints;
         uint256 minimumFeeAmount;
         string feeVault;
+        // Input-token decimals to bind the config to; optional in the config, zero (unbound) when absent.
+        uint8 tokenDecimals;
     }
 
     struct OfferDefinition {
@@ -138,14 +141,7 @@ abstract contract OfferConfiguration is OnReOps {
         names = vm.parseJsonKeys(json, ".feeConfigs");
         config.feeConfigs = new FeeDefinition[](names.length);
         for (uint256 i; i < names.length; ++i) {
-            string memory p = _path("feeConfigs", names[i]);
-            config.feeConfigs[i] = FeeDefinition({
-                name: names[i],
-                instanceId: _u64(json, string.concat(p, ".instanceId")),
-                basisPoints: _u16(json, string.concat(p, ".basisPoints")),
-                minimumFeeAmount: vm.parseJsonUint(json, string.concat(p, ".minimumFeeAmount")),
-                feeVault: vm.parseJsonString(json, string.concat(p, ".feeVault"))
-            });
+            config.feeConfigs[i] = _parseFeeDefinition(json, names[i]);
         }
         names = vm.parseJsonKeys(json, ".offers");
         config.offers = new OfferDefinition[](names.length);
@@ -201,6 +197,28 @@ abstract contract OfferConfiguration is OnReOps {
                 || (vault.refillShareBps == 0 && vault.hardWallTargetBps == 0),
             "Only Liquidity vaults have refillShareBps or hardWallTargetBps"
         );
+    }
+
+    function _parseFeeDefinition(string memory json, string memory name)
+        internal
+        pure
+        returns (FeeDefinition memory fee)
+    {
+        string memory p = _path("feeConfigs", name);
+        fee.name = name;
+        fee.instanceId = _u64(json, string.concat(p, ".instanceId"));
+        fee.basisPoints = _u16(json, string.concat(p, ".basisPoints"));
+        fee.minimumFeeAmount = vm.parseJsonUint(json, string.concat(p, ".minimumFeeAmount"));
+        fee.feeVault = vm.parseJsonString(json, string.concat(p, ".feeVault"));
+        string[] memory keys = vm.parseJsonKeys(json, p);
+        for (uint256 i; i < keys.length; ++i) {
+            if (_is(keys[i], "tokenDecimals")) {
+                uint16 tokenDecimals = _u16(json, string.concat(p, ".tokenDecimals"));
+                require(tokenDecimals <= MAX_TOKEN_DECIMALS, "Fee config tokenDecimals exceeds maximum");
+                // forge-lint: disable-next-line(unsafe-typecast)
+                fee.tokenDecimals = uint8(tokenDecimals);
+            }
+        }
     }
 
     /// BUFFER vaults use token-derived IDs, distinct from normal kind/instance IDs.

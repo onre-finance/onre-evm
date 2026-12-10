@@ -60,6 +60,8 @@ event FeeConfigCreated(
 );
 event FeeConfigUpdated(bytes32 indexed feeConfigId, uint16 basisPoints, uint256 minimumFeeAmount, bytes32 feeVaultId);
 event FeeConfigEnabledSet(bytes32 indexed feeConfigId, bool enabled);
+/// @dev Emitted once per fee config, when it is bound to an input-token decimals value.
+event FeeConfigTokenDecimalsSet(bytes32 indexed feeConfigId, uint8 tokenDecimals);
 
 event OfferConfigCreated(
     bytes32 indexed offerConfigId,

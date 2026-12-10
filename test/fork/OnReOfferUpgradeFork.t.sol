@@ -97,6 +97,8 @@ contract OnReOfferUpgradeForkTest is Test {
                 uint8(_isPermissioned(ids[i]) ? OfferAccess.Permissioned : OfferAccess.Permissionless)
             );
             assertEq(uint8(offer.execution), uint8(OfferExecution.Instant));
+            // Live fee configs predate the binding, so they read unbound and serve any offer.
+            assertEq(app.getFeeConfig(offer.feeConfigId).tokenDecimals, 0, "live fee config reads bound");
         }
         _assertCanonicalPricer(ids, canonicalPricerId, pricerBefore);
 

@@ -6,6 +6,7 @@ import {
     ConfigurableVaultNotFoundError,
     FeeConfigDisabledError,
     FeeConfigNotFoundError,
+    FeeConfigTokenDecimalsMismatchError,
     FulfillmentRequestNotFoundError,
     InvalidConfigurableVaultKindError,
     InvalidOfferDirectionError,
@@ -89,6 +90,33 @@ library LibOnReValidation {
         if (!feeConfig.enabled) revert FeeConfigDisabledError(feeConfigId);
     }
 
+    /// @dev The fee config an offer executes against: enabled, and bound to the offer's input-token
+    /// decimals or unbound. Every execution path (take, preview, worker request and fill) reads the
+    /// fee config through here.
+    function _requireExecutableOfferFeeConfig(OfferConfig storage offer)
+        internal
+        view
+        returns (FeeConfig storage feeConfig)
+    {
+        bytes32 feeConfigId = offer.feeConfigId;
+        feeConfig = _requireExecutableFeeConfig(feeConfigId);
+        _requireFeeConfigTokenDecimals(feeConfigId, feeConfig, offer);
+    }
+
+    /// @dev A fee config bound to input-token decimals (nonzero) may only serve offers whose input
+    /// token has those decimals. An unbound config (zero) serves any offer.
+    function _requireFeeConfigTokenDecimals(bytes32 feeConfigId, FeeConfig storage feeConfig, OfferConfig storage offer)
+        internal
+        view
+    {
+        uint8 feeConfigTokenDecimals = feeConfig.tokenDecimals;
+        if (feeConfigTokenDecimals == 0) return;
+        uint8 offerTokenInDecimals = offer.tokenInDecimals;
+        if (feeConfigTokenDecimals != offerTokenInDecimals) {
+            revert FeeConfigTokenDecimalsMismatchError(feeConfigId, feeConfigTokenDecimals, offerTokenInDecimals);
+        }
+    }
+
     function _requireConfigurableVault(bytes32 vaultId) internal view returns (ConfigurableVault storage vault) {
         vault = LibOnReStorage._appStorage().configurableVaults[vaultId];
         if (!vault.exists) revert ConfigurableVaultNotFoundError(vaultId);
@@ -130,7 +158,7 @@ library LibOnReValidation {
             _requireExecutablePricer(canonicalPricerId);
         }
         _requireExecutableQuoter(offerConfig.quoterId);
-        _requireExecutableFeeConfig(offerConfig.feeConfigId);
+        _requireExecutableOfferFeeConfig(offerConfig);
     }
 
     /// @dev The Pricer that prices the offer's trades: its selected instance, or the managed

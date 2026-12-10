@@ -210,6 +210,7 @@ library LibOnReOfferConfig {
         _validateQuoter(offer, quoterId, quoter);
         _validatePressureQuoter(offerConfigId, offer, quoterId, offer.pressureQuoterId);
         FeeConfig storage feeConfig = LibOnReValidation._requireFeeConfig(feeConfigId);
+        LibOnReValidation._requireFeeConfigTokenDecimals(feeConfigId, feeConfig, offer);
         LibOnReValidation._requireVaultKind(feeConfig.feeVaultId, ConfigurableVaultKind.Fee);
         LibOnReValidation._requireVaultKind(proceedsVaultId, ConfigurableVaultKind.Proceeds);
         if (liquidityVaultId != bytes32(0)) {

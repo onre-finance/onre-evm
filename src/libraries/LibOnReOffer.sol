@@ -64,7 +64,7 @@ library LibOnReOffer {
         returns (ExecutionAccounting memory accounting)
     {
         if (grossInputAmount == 0) revert InvalidAmountError();
-        FeeConfig storage feeConfig = LibOnReValidation._requireExecutableFeeConfig(offer.feeConfigId);
+        FeeConfig storage feeConfig = LibOnReValidation._requireExecutableOfferFeeConfig(offer);
         uint256 feeAmount = LibOnReFeeConfig._calculateFee(grossInputAmount, feeConfig);
         uint256 netInputAmount = grossInputAmount - feeAmount;
         if (netInputAmount == 0) revert InvalidAmountError();
@@ -132,7 +132,7 @@ library LibOnReOffer {
         address outputRecipient,
         ExecutionAccounting memory accounting
     ) private {
-        FeeConfig storage feeConfig = LibOnReValidation._requireExecutableFeeConfig(offer.feeConfigId);
+        FeeConfig storage feeConfig = LibOnReValidation._requireExecutableOfferFeeConfig(offer);
         LibOnReVault._accrue(feeConfig.feeVaultId, offer.tokenIn, accounting.feeAmount);
 
         if (offer.direction == OfferDirection.AssetToManaged) {

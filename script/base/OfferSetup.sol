@@ -2,6 +2,7 @@
 pragma solidity 0.8.35;
 
 import {console} from "forge-std/Script.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {OfferConfiguration} from "./OfferConfiguration.sol";
 import {IDiamondProxy} from "../../src/generated/IDiamondProxy.sol";
 import {OnReIds} from "../../src/libraries/OnReIds.sol";
@@ -50,6 +51,7 @@ abstract contract OfferSetup is OfferConfiguration {
         QuoterKind kind
     ) internal {
         Configuration memory config = _loadOfferConfiguration();
+        OfferDefinition[] memory allOffers = config.offers;
         uint256 count;
         for (uint256 i; i < config.offers.length; ++i) {
             if (_matchesSelection(config, config.offers[i], access, execution, direction, kind)) ++count;
@@ -63,7 +65,8 @@ abstract contract OfferSetup is OfferConfiguration {
             }
         }
         config.offers = selected;
-        _setupOffers(_loadEnvironment(), config);
+        // Every fee config is still ensured, so its binding is checked against all configured offers.
+        _setupOffers(_loadEnvironment(), config, allOffers);
         _printTxs();
     }
 
@@ -85,6 +88,16 @@ abstract contract OfferSetup is OfferConfiguration {
     }
 
     function _setupOffers(Environment memory env, Configuration memory config) internal {
+        _setupOffers(env, config, config.offers);
+    }
+
+    /// @dev `allConfiguredOffers` is every offer in the config, also those a compatibility script
+    /// does not set up; fee config bindings are checked against all of them.
+    function _setupOffers(
+        Environment memory env,
+        Configuration memory config,
+        OfferDefinition[] memory allConfiguredOffers
+    ) internal {
         _init(env.diamond, env.safe);
         References memory refs = _resolve(config);
         // The contract validates fee limits, vault kinds, quoter and pair compatibility,
@@ -95,6 +108,18 @@ abstract contract OfferSetup is OfferConfiguration {
                 _ref(refs.pricers, offer.pricer) == OnReIds._usdPricerId(offer.managedToken),
                 "Offer pricer must be managed token USD pricer"
             );
+        }
+        // Setup ensures every fee config, and binding one does not look at the offers already using
+        // it, so each configured consumer of a bound entry is checked before any call is prepared.
+        for (uint256 i; i < allConfiguredOffers.length; ++i) {
+            OfferDefinition memory offer = allConfiguredOffers[i];
+            uint8 feeTokenDecimals = config.feeConfigs[_index(refs.fees, offer.feeConfig)].tokenDecimals;
+            if (feeTokenDecimals != 0) {
+                require(
+                    _offerTokenInDecimals(offer) == feeTokenDecimals,
+                    "Offer input token decimals differ from its fee config tokenDecimals"
+                );
+            }
         }
         bool permissionless;
         for (uint256 i; i < config.offers.length; ++i) {
@@ -284,6 +309,16 @@ abstract contract OfferSetup is OfferConfiguration {
                 && fee.minimumFeeAmount == definition.minimumFeeAmount && fee.feeVaultId == feeVaultId,
             "Existing fee config differs; choose another instanceId"
         );
+        // The binding is set once: bind an unbound config (new or existing) when the config asks
+        // for it, and stop on any other difference, including a bound config the config leaves at 0.
+        if (fee.tokenDecimals != definition.tokenDecimals) {
+            require(fee.tokenDecimals == 0, "Existing fee config tokenDecimals differ from config");
+            _setFeeConfigTokenDecimals(feeId, definition.tokenDecimals);
+            require(
+                IDiamondProxy(diamond).getFeeConfig(feeId).tokenDecimals == definition.tokenDecimals,
+                "Fee config binding failed"
+            );
+        }
     }
 
     function _ensureOffer(MakeOfferConfigParams memory params, bool enabled) private returns (bytes32 offerId) {
@@ -324,6 +359,21 @@ abstract contract OfferSetup is OfferConfiguration {
         if (enabled && !existing.enabled) _setOfferConfigEnabled(offerId, true);
         OfferConfigView memory offer = app.getOfferConfig(offerId);
         require(offer.enabled == enabled && _matches(offer, params), "Offer verification failed");
+    }
+
+    /// @dev Execution compares a fee config with the decimals the offer stored at creation, so an
+    /// existing offer is checked against those, and they must still match the token. An offer
+    /// setup will create stores the token's current decimals.
+    function _offerTokenInDecimals(OfferDefinition memory definition) private view returns (uint8) {
+        (address tokenIn,) = _tokens(definition);
+        uint8 liveDecimals = IERC20Metadata(tokenIn).decimals();
+        bytes32 offerId = _offerId(definition);
+        if (!_exists(abi.encodeCall(IDiamondProxy.getOfferConfig, (offerId)), OfferConfigNotFoundError.selector)) {
+            return liveDecimals;
+        }
+        uint8 storedDecimals = IDiamondProxy(diamond).getOfferConfigV2(offerId).tokenInDecimals;
+        require(storedDecimals == liveDecimals, "Existing offer stored input decimals differ from the token's decimals");
+        return storedDecimals;
     }
 
     function _matches(OfferConfigView memory offer, MakeOfferConfigParams memory params) private pure returns (bool) {

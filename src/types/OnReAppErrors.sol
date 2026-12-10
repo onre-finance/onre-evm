@@ -39,6 +39,10 @@ error InvalidOfferPressureQuoterError(bytes32 offerConfigId, bytes32 quoterId, b
 error FeeConfigAlreadyExistsError(bytes32 feeConfigId);
 error FeeConfigNotFoundError(bytes32 feeConfigId);
 error FeeConfigDisabledError(bytes32 feeConfigId);
+error FeeConfigTokenDecimalsAlreadySetError(bytes32 feeConfigId, uint8 tokenDecimals);
+error FeeConfigTokenDecimalsMismatchError(
+    bytes32 feeConfigId, uint8 feeConfigTokenDecimals, uint8 offerTokenInDecimals
+);
 error ConfigurableVaultAlreadyExistsError(bytes32 vaultId);
 error ConfigurableVaultNotFoundError(bytes32 vaultId);
 error InvalidConfigurableVaultKindError(bytes32 vaultId, uint8 expectedKind, uint8 actualKind);

@@ -2,6 +2,7 @@
 pragma solidity 0.8.35;
 
 import {Test} from "forge-std/Test.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {SetupOffers} from "../script/SetupOffers.s.sol";
@@ -39,6 +40,21 @@ import {
 } from "../src/types/OnReTypes.sol";
 import {OnReDiamondTestHelper} from "./helpers/OnReDiamondTestHelper.sol";
 import {MockUsd} from "./helpers/OnReAppTestBase.sol";
+
+/// @dev A token whose reported decimals can change after an offer stored them.
+contract MockMutableDecimals is ERC20 {
+    uint8 private tokenDecimals = 6;
+
+    constructor() ERC20("Mutable", "MUT") {}
+
+    function setDecimals(uint8 newDecimals) external {
+        tokenDecimals = newDecimals;
+    }
+
+    function decimals() public view override returns (uint8) {
+        return tokenDecimals;
+    }
+}
 
 contract OfferScriptHarness is SetupOffers {
     Environment internal environment;
@@ -208,7 +224,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "proceeds", ConfigurableVaultKind.Proceeds, 0, address(this), 0, 0, 0, address(0)
                 )
             );
-        config.feeConfigs.push(OfferConfiguration.FeeDefinition("buy-fee", 0, 0, 0, "fees"));
+        config.feeConfigs.push(OfferConfiguration.FeeDefinition("buy-fee", 0, 0, 0, "fees", 0));
         config.offers
             .push(
                 OfferConfiguration.OfferDefinition(
@@ -471,7 +487,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         _addBufferVaultDefinitions();
         config.feeConfigs[0].basisPoints = 20;
         config.feeConfigs[0].feeVault = "onyc-management-fees";
-        config.feeConfigs.push(OfferConfiguration.FeeDefinition("usdg-fee", 1, 50, 0, "onyc-performance-fees"));
+        config.feeConfigs.push(OfferConfiguration.FeeDefinition("usdg-fee", 1, 50, 0, "onyc-performance-fees", 0));
         config.offers[1].feeConfig = "usdg-fee";
         setupScript.configure(environment, config);
         setupScript.run();
@@ -588,7 +604,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "usdg-fees", ConfigurableVaultKind.Fee, 1, address(this), 0, 0, 0, address(0)
                 )
             );
-        config.feeConfigs.push(OfferConfiguration.FeeDefinition("usdg-fee", 1, 50, 0, "usdg-fees"));
+        config.feeConfigs.push(OfferConfiguration.FeeDefinition("usdg-fee", 1, 50, 0, "usdg-fees", 0));
         config.offers[1].quoter = "usdg-nav";
         config.offers[1].feeConfig = "usdg-fee";
         setupScript.configure(environment, config);
@@ -808,6 +824,182 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         setupScript.configure(environment, config);
         vm.expectRevert("Existing vault differs from config");
         setupScript.run();
+    }
+
+    function test_SetupBindsANewFeeConfigRightAfterCreatingIt() public {
+        config.feeConfigs[0].tokenDecimals = 6;
+        setupScript.configure(environment, config);
+        setupScript.run();
+        bytes32 feeId = OnReIds._feeConfigId(0);
+        assertEq(app.getFeeConfig(feeId).tokenDecimals, 6);
+        bool found;
+        for (uint256 i; i < setupScript.transactionCount(); ++i) {
+            if (bytes4(setupScript.transactionData(i)) != IDiamondProxy.createFeeConfig.selector) continue;
+            assertEq(
+                setupScript.transactionData(i + 1),
+                abi.encodeCall(IDiamondProxy.setFeeConfigTokenDecimals, (feeId, uint8(6)))
+            );
+            found = true;
+        }
+        assertTrue(found);
+        // Both 6-decimal offers were created on the bound config and trade.
+        vm.warp(block.timestamp + 3600);
+        _approveSettlement();
+        assertGt(_buy(usdc, 1000e6), 0);
+        assertGt(_buy(usdg, 1000e6), 0);
+        setupScript.run();
+        assertEq(setupScript.transactionCount(), 0);
+    }
+
+    function test_SetupBindsAnExistingUnboundFeeConfig() public {
+        setupScript.run();
+        bytes32 feeId = OnReIds._feeConfigId(0);
+        assertEq(app.getFeeConfig(feeId).tokenDecimals, 0);
+
+        config.feeConfigs[0].tokenDecimals = 6;
+        setupScript.configure(environment, config);
+        setupScript.run();
+        assertEq(setupScript.transactionCount(), 1);
+        assertEq(
+            setupScript.transactionData(0), abi.encodeCall(IDiamondProxy.setFeeConfigTokenDecimals, (feeId, uint8(6)))
+        );
+        assertEq(app.getFeeConfig(feeId).tokenDecimals, 6);
+        setupScript.run();
+        assertEq(setupScript.transactionCount(), 0);
+    }
+
+    function test_ExistingFeeConfigBindingMismatchStopsSetup() public {
+        // A second config that no offer uses, so only the binding check applies to it.
+        config.feeConfigs.push(OfferConfiguration.FeeDefinition("spare-fee", 1, 0, 0, "fees", 6));
+        config.feeConfigs[0].tokenDecimals = 6;
+        setupScript.configure(environment, config);
+        setupScript.run();
+
+        config.feeConfigs[1].tokenDecimals = 9;
+        setupScript.configure(environment, config);
+        vm.expectRevert("Existing fee config tokenDecimals differ from config");
+        setupScript.run();
+
+        // A config entry left at 0 does not unbind a bound config either.
+        config.feeConfigs[1].tokenDecimals = 6;
+        config.feeConfigs[0].tokenDecimals = 0;
+        setupScript.configure(environment, config);
+        vm.expectRevert("Existing fee config tokenDecimals differ from config");
+        setupScript.run();
+        assertEq(app.getFeeConfig(OnReIds._feeConfigId(0)).tokenDecimals, 6);
+    }
+
+    function test_RejectOfferWhoseFeeConfigDecimalsDifferBeforeSetup() public {
+        config.feeConfigs[0].tokenDecimals = 9;
+        setupScript.configure(environment, config);
+        vm.expectRevert("Offer input token decimals differ from its fee config tokenDecimals");
+        setupScript.run();
+    }
+
+    function test_FilteredSetupChecksFeeBindingAgainstOffersItDoesNotProcess() public {
+        // `buy-fee` is shared by the two 6-decimal buys and a 9-decimal sell.
+        _addUsdGSellOnBuyFee();
+        config.feeConfigs[0].tokenDecimals = 6;
+        setupScript.configure(environment, config);
+        // The buy-only selection does not set up the sell, but it would still bind `buy-fee`.
+        vm.expectRevert("Offer input token decimals differ from its fee config tokenDecimals");
+        setupScript.runMatching(
+            OfferAccess.Permissionless,
+            OfferExecution.Instant,
+            OfferDirection.AssetToManaged,
+            QuoterKind.NavPermissionless
+        );
+        vm.expectRevert("Offer input token decimals differ from its fee config tokenDecimals");
+        setupScript.run();
+
+        // Unbound, the same selection sets up only the buys and leaves the config unbound.
+        config.feeConfigs[0].tokenDecimals = 0;
+        setupScript.configure(environment, config);
+        setupScript.runMatching(
+            OfferAccess.Permissionless,
+            OfferExecution.Instant,
+            OfferDirection.AssetToManaged,
+            QuoterKind.NavPermissionless
+        );
+        assertEq(app.getFeeConfig(OnReIds._feeConfigId(0)).tokenDecimals, 0);
+        assertTrue(app.getOfferConfig(_offer(address(usdc))).exists);
+    }
+
+    function test_ExistingOfferIsCheckedAgainstItsStoredInputDecimals() public {
+        MockMutableDecimals token = new MockMutableDecimals();
+        // First in the list, so its check runs before the other offers'.
+        config.offers[0].assetToken = address(token);
+        setupScript.configure(environment, config);
+        setupScript.run();
+        bytes32 offerId = _offer(address(token));
+        assertEq(app.getOfferConfigV2(offerId).tokenInDecimals, 6);
+
+        // The token now reports 9, which would match a 9-decimal binding, but the offer stored 6.
+        token.setDecimals(9);
+        config.feeConfigs[0].tokenDecimals = 9;
+        setupScript.configure(environment, config);
+        vm.expectRevert("Existing offer stored input decimals differ from the token's decimals");
+        setupScript.run();
+        config.feeConfigs[0].tokenDecimals = 6;
+        setupScript.configure(environment, config);
+        vm.expectRevert("Existing offer stored input decimals differ from the token's decimals");
+        setupScript.run();
+    }
+
+    function _addUsdGSellOnBuyFee() private {
+        config.vaults
+            .push(
+                OfferConfiguration.VaultDefinition(
+                    "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 0, 0, 0, address(0)
+                )
+            );
+        config.offers
+            .push(
+                OfferConfiguration.OfferDefinition(
+                    "onyc-to-usdg",
+                    address(managed),
+                    address(usdg),
+                    OfferDirection.ManagedToAsset,
+                    1,
+                    OfferAccess.Permissionless,
+                    OfferExecution.Instant,
+                    "onyc-usd",
+                    "nav-permissionless",
+                    "buy-fee",
+                    "proceeds",
+                    "liquidity",
+                    true
+                )
+            );
+    }
+
+    function test_ParserReadsOptionalFeeConfigTokenDecimals() public {
+        OfferConfigurationHarness reader = new OfferConfigurationHarness();
+        OfferConfiguration.Configuration memory parsed = reader.parse(
+            '{"pricers":{},"quoters":{},"vaults":{},"feeConfigs":{"a":{"instanceId":0,"basisPoints":0,"minimumFeeAmount":0,"feeVault":"v"},"b":{"instanceId":1,"basisPoints":0,"minimumFeeAmount":0,"feeVault":"v","tokenDecimals":6}},"offers":{}}'
+        );
+        assertEq(parsed.feeConfigs[0].tokenDecimals, 0);
+        assertEq(parsed.feeConfigs[1].tokenDecimals, 6);
+
+        vm.expectRevert("Fee config tokenDecimals exceeds maximum");
+        reader.parse(
+            '{"pricers":{},"quoters":{},"vaults":{},"feeConfigs":{"a":{"instanceId":0,"basisPoints":0,"minimumFeeAmount":0,"feeVault":"v","tokenDecimals":19}},"offers":{}}'
+        );
+    }
+
+    function test_ProductionConfigsLeaveFeeConfigsUnbound() public {
+        OfferConfigurationHarness reader = new OfferConfigurationHarness();
+        string[3] memory files = [
+            "script/config/ethereum-mainnet-live.json",
+            "script/config/ethereum-mainnet-test.json",
+            "script/config/base-sepolia.json"
+        ];
+        for (uint256 f; f < files.length; ++f) {
+            OfferConfiguration.Configuration memory parsed = reader.parse(vm.readFile(files[f]));
+            for (uint256 i; i < parsed.feeConfigs.length; ++i) {
+                assertEq(parsed.feeConfigs[i].tokenDecimals, 0);
+            }
+        }
     }
 
     function test_ParserRejectsLiquiditySettingsOnOtherVaultKinds() public {

@@ -26,6 +26,11 @@ contract OnReOfferFacet {
         LibOnReFeeConfig._setFeeConfigEnabled(feeConfigId, enabled);
     }
 
+    /// @notice Binds a fee config to its input-token decimals, once; see `LibOnReFeeConfig`.
+    function setFeeConfigTokenDecimals(bytes32 feeConfigId, uint8 tokenDecimals) external {
+        LibOnReFeeConfig._setFeeConfigTokenDecimals(feeConfigId, tokenDecimals);
+    }
+
     function makeOfferConfig(MakeOfferConfigParams calldata params) external returns (bytes32 offerConfigId) {
         offerConfigId = LibOnReOfferConfig._makeOfferConfig(params);
     }

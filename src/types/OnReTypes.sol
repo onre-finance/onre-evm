@@ -114,6 +114,11 @@ struct FeeConfig {
     bool enabled;
     bool exists;
     uint256 minimumFeeAmount;
+    /// @dev Input-token decimals this config's `minimumFeeAmount` is denominated in. Zero means
+    /// unbound: any offer may use the config. A nonzero value is set once and never changes, and
+    /// only offers whose input token has these decimals may use the config. A 0-decimals input
+    /// token therefore cannot be bound. Appended in a new slot, so existing configs read zero.
+    uint8 tokenDecimals;
 }
 
 struct ConfigurableVault {

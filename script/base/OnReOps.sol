@@ -72,6 +72,13 @@ abstract contract OnReOps is SafeScript {
         );
     }
 
+    function _setFeeConfigTokenDecimals(bytes32 feeConfigId, uint8 tokenDecimals) internal {
+        _diamondCall(
+            "setFeeConfigTokenDecimals",
+            abi.encodeCall(IDiamondProxy.setFeeConfigTokenDecimals, (feeConfigId, tokenDecimals))
+        );
+    }
+
     function _makeOfferConfig(MakeOfferConfigParams memory params) internal {
         _diamondCall("makeOfferConfig", abi.encodeCall(IDiamondProxy.makeOfferConfig, (params)));
     }

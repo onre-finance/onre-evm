@@ -52,7 +52,7 @@ flowchart TB
     end
 
     subgraph Configuration["Reusable offer configuration"]
-        FeeConfig["<b>FeeConfig</b><br/>instance ID<br/>basis points<br/>minimum input-token fee<br/>feeVaultId<br/>enabled"]
+        FeeConfig["<b>FeeConfig</b><br/>instance ID<br/>basis points<br/>minimum input-token fee<br/>feeVaultId<br/>enabled<br/>tokenDecimals (0 = unbound)"]
         OfferConfig["<b>OfferConfig</b><br/>ID = hash(tokenIn, tokenOut, instanceId)<br/>tokenIn and tokenOut<br/>access, execution and derived direction<br/>quoterId and feeConfigId<br/>proceedsVaultId<br/>optional liquidityVaultId<br/>enabled"]
     end
 
@@ -294,6 +294,35 @@ netInput      = grossInput - fee
 Set it to zero when the fee configuration should have no absolute floor. Since
 the floor is token-denominated, an offer must reference a fee configuration
 that is appropriate for its input token.
+
+### Binding a fee config to input-token decimals
+
+A fee config stores `tokenDecimals`: the input-token decimals its
+`minimumFeeAmount` is meant for. Zero means the config is unbound. An unbound
+config serves offers of any input decimals, as before. Fee configs created
+before this field existed read zero, and `createFeeConfig` always creates an
+unbound config.
+
+`setFeeConfigTokenDecimals(feeConfigId, tokenDecimals)` binds a config. Only
+`DEFAULT_ADMIN_ROLE` can call it. The config must exist, and `tokenDecimals` must
+be between 1 and 18. The binding is set once: a second call reverts with
+`FeeConfigTokenDecimalsAlreadySetError`, even with the same value, and
+`updateFeeConfig` does not change it. Because zero means unbound, a config cannot
+be bound for an input token with 0 decimals.
+
+A bound config only serves offers whose stored `tokenInDecimals` equals its
+`tokenDecimals`. Otherwise the call reverts with
+`FeeConfigTokenDecimalsMismatchError(feeConfigId, feeConfigTokenDecimals,
+offerTokenInDecimals)`. The check runs when an offer is created, when
+`updateOfferConfigReferences` sets its references, and on every execution:
+`takeOffer`, `previewExecution`, both fulfillment request calls, and
+`fulfillWorkerRequest`. Cancelling a worker request does not read the fee
+config, so a decimals mismatch does not block cancelling it.
+
+Offers are not indexed by fee config, so binding does not check the offers that
+already use the config. An existing offer with other input decimals keeps its
+reference, but every execution path reverts for it until its references point to
+another fee config. Check which offers use a config before binding it.
 
 The Prop AMM configuration stored per quoter instance is:
 

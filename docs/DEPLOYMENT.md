@@ -23,6 +23,24 @@ configuration references; contract IDs are still derived by `OnReIds`.
   them separately with `setLiquidityVaultSettings`.
 - Fee configs specify `instanceId`, `basisPoints`, `minimumFeeAmount`, and their
   named `feeVault`. Different offers can reference different fee configs and quoters.
+  A fee config may add `tokenDecimals` (1 to 18) to bind it to an input-token
+  decimals value; absent or zero leaves it unbound. Setup binds a config it creates
+  right after creating it, and binds an existing unbound config when the entry asks
+  for it, with `setFeeConfigTokenDecimals`. The binding is set once on-chain, so
+  setup stops with `Existing fee config tokenDecimals differ from config` when an
+  existing config is bound to another value, including when the entry leaves it at
+  zero. Before preparing any call, setup checks every offer in the JSON whose fee
+  config entry has `tokenDecimals`, including offers a compatibility script does not
+  set up. It compares an existing offer's stored input decimals, and a new offer's
+  input-token decimals, and stops with `Offer input token decimals differ from its
+  fee config tokenDecimals` on a mismatch. It also stops if an existing offer's
+  stored decimals no longer equal its token's decimals. The contract does not check
+  offers when a config is bound, and setup can only check offers listed in the JSON.
+  An offer that exists on-chain but is not in the JSON is not checked: if it uses the
+  config with other input decimals, binding stops it at execution. Check the chain for
+  such offers before adding `tokenDecimals`. The committed configs leave every fee
+  config unbound. See "Binding a fee config to input-token decimals"
+  in `OFFER_ARCHITECTURE.md`.
 - Offers specify `direction` (`assetToManaged` or `managedToAsset`), an `instanceId`
   that identifies the offer within its directed pair, `access` (`permissioned` or
   `permissionless`), and `execution` (`instant` or `worker`). The older `flow` key
@@ -113,6 +131,15 @@ already current and can be repeated.
 `test/fork/OnReOfferUpgradeFork.t.sol` rehearses both steps against the live
 mainnet Diamond when `ETH_MAINNET_RPC_URL` is set, and checks that the live offers
 return the same views, previews, and trade outputs afterwards.
+
+The same cut adds `setFeeConfigTokenDecimals`. Existing fee configs read
+`tokenDecimals == 0` (unbound) and keep serving every offer that uses them, so no
+migration is needed. `getFeeConfig` returns one more trailing word, `tokenDecimals`;
+decoders of the old six-field shape that check the return length must be updated.
+The setup scripts decode the new shape, so run them only after the cut. Binding the
+live configs is a separate, later step: add `tokenDecimals` to their entries and run
+setup. A config can only be bound if every offer that uses it has those input
+decimals.
 Execute setup calls from the admin Safe and allowance calls from the settlement
 Safe. Neither script broadcasts. There are no top-level token defaults: the
 token pair comes from each offer, and the pricer/quoter pair bindings are explicit.

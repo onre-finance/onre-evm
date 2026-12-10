@@ -132,6 +132,8 @@ contract OnReVaultAndFeeTest is OnReAppTestBase {
     function test_ForwardExecutionRefillsLiquidityBeforeProceeds() public {
         managedToken.mint(address(this), 1_000e9);
         bytes32 refillVault = app.createConfigurableVault(ConfigurableVaultKind.Liquidity, 1, vaultDestination, 1_000);
+        // A share of 10,000 fills the whole deficit before proceeds.
+        app.setLiquidityVaultSettings(refillVault, 10_000, 0);
         bytes32 zeroFee = app.createFeeConfig(2, 0, 0, feeVaultId);
         app.updateOfferConfigReferences(
             permissionlessOfferId, navPermissionlessQuoterId, zeroFee, proceedsVaultId, refillVault

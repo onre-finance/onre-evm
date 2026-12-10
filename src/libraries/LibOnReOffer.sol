@@ -32,6 +32,7 @@ import {LibOnReQuoter} from "./LibOnReQuoter.sol";
 import {LibOnReValidation} from "./LibOnReValidation.sol";
 import {LibOnReVault} from "./LibOnReVault.sol";
 import {OnReMath} from "./OnReMath.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {MAX_BASIS_POINTS} from "./OnReConstants.sol";
 
 /// @notice Direct and worker offer execution against prevalidated configuration.
@@ -188,7 +189,8 @@ library LibOnReOffer {
         if (offer.liquidityVaultId == bytes32(0) || netInputAmount == 0) return 0;
         ConfigurableVault storage liquidityVault =
             LibOnReStorage._appStorage().configurableVaults[offer.liquidityVaultId];
-        if (liquidityVault.refillTargetBps == 0) return 0;
+        uint16 refillShareBps = liquidityVault.refillShareBps;
+        if (liquidityVault.refillTargetBps == 0 || refillShareBps == 0) return 0;
 
         address managedToken = LibOnReValidation._offerManagedToken(offer);
         uint256 tvl = LibOnReMarketStats._currentTvl(managedToken);
@@ -199,7 +201,7 @@ library LibOnReOffer {
             offer.tokenInDecimals,
             LibOnReStorage._appStorage().managedTokenConfigs[managedToken].decimals,
             LibOnReVault._balance(offer.liquidityVaultId, offer.tokenIn),
-            netInputAmount
+            Math.mulDiv(netInputAmount, refillShareBps, MAX_BASIS_POINTS)
         );
     }
 

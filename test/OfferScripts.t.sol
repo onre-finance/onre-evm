@@ -21,6 +21,7 @@ import {
     InvalidOfferDirectionError
 } from "../src/types/OnReAppErrors.sol";
 import {
+    ConfigurableVault,
     ConfigurableVaultKind,
     ExecutionAccounting,
     InitializeParams,
@@ -197,12 +198,14 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
             );
         config.vaults
             .push(
-                OfferConfiguration.VaultDefinition("fees", ConfigurableVaultKind.Fee, 0, address(this), 0, address(0))
+                OfferConfiguration.VaultDefinition(
+                    "fees", ConfigurableVaultKind.Fee, 0, address(this), 0, 0, 0, address(0)
+                )
             );
         config.vaults
-                .push(
+            .push(
                 OfferConfiguration.VaultDefinition(
-                    "proceeds", ConfigurableVaultKind.Proceeds, 0, address(this), 0, address(0)
+                    "proceeds", ConfigurableVaultKind.Proceeds, 0, address(this), 0, 0, 0, address(0)
                 )
             );
         config.feeConfigs.push(OfferConfiguration.FeeDefinition("buy-fee", 0, 0, 0, "fees"));
@@ -367,7 +370,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         config.vaults
             .push(
                 OfferConfiguration.VaultDefinition(
-                    "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 0, address(0)
+                    "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 0, 0, 0, address(0)
                 )
             );
         setupScript.configure(environment, config);
@@ -488,19 +491,26 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         config.vaults
             .push(
                 OfferConfiguration.VaultDefinition(
-                    "onyc-buffer-reserve", ConfigurableVaultKind.BufferReserve, 0, address(this), 0, address(managed)
+                    "onyc-buffer-reserve",
+                    ConfigurableVaultKind.BufferReserve,
+                    0,
+                    address(this),
+                    0,
+                    0,
+                    0,
+                    address(managed)
                 )
             );
         config.vaults
             .push(
                 OfferConfiguration.VaultDefinition(
-                    "onyc-management-fees", ConfigurableVaultKind.Fee, 1, address(this), 0, address(managed)
+                    "onyc-management-fees", ConfigurableVaultKind.Fee, 1, address(this), 0, 0, 0, address(managed)
                 )
             );
         config.vaults
             .push(
                 OfferConfiguration.VaultDefinition(
-                    "onyc-performance-fees", ConfigurableVaultKind.Fee, 2, address(this), 0, address(managed)
+                    "onyc-performance-fees", ConfigurableVaultKind.Fee, 2, address(this), 0, 0, 0, address(managed)
                 )
             );
     }
@@ -510,7 +520,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         config.vaults
             .push(
                 OfferConfiguration.VaultDefinition(
-                    "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 0, address(0)
+                    "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 0, 0, 0, address(0)
                 )
             );
         config.offers
@@ -575,7 +585,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         config.vaults
             .push(
                 OfferConfiguration.VaultDefinition(
-                    "usdg-fees", ConfigurableVaultKind.Fee, 1, address(this), 0, address(0)
+                    "usdg-fees", ConfigurableVaultKind.Fee, 1, address(this), 0, 0, 0, address(0)
                 )
             );
         config.feeConfigs.push(OfferConfiguration.FeeDefinition("usdg-fee", 1, 50, 0, "usdg-fees"));
@@ -765,10 +775,47 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         config.vaults
             .push(
                 OfferConfiguration.VaultDefinition(
-                    "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 0, address(0)
+                    "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 0, 0, 0, address(0)
                 )
             );
         config.offers[1].liquidityVault = "liquidity";
+    }
+
+    function test_SetupAppliesLiquidityVaultSettingsAndRerunDoesNothing() public {
+        config.vaults
+            .push(
+                OfferConfiguration.VaultDefinition(
+                    "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 1_000, 3_000, 500, address(0)
+                )
+            );
+        config.offers[1].liquidityVault = "liquidity";
+        setupScript.configure(environment, config);
+        setupScript.run();
+        ConfigurableVault memory vault =
+            app.getConfigurableVault(OnReIds._configurableVaultId(ConfigurableVaultKind.Liquidity, 0));
+        assertEq(vault.refillTargetBps, 1_000);
+        assertEq(vault.refillShareBps, 3_000);
+        assertEq(vault.hardWallTargetBps, 500);
+        setupScript.run();
+        assertEq(setupScript.transactionCount(), 0);
+    }
+
+    function test_ExistingLiquidityVaultSettingsMismatchIsNotSilentlyChanged() public {
+        _addUsdGLiquidityReference();
+        setupScript.configure(environment, config);
+        setupScript.run();
+        config.vaults[config.vaults.length - 1].refillShareBps = 3_000;
+        setupScript.configure(environment, config);
+        vm.expectRevert("Existing vault differs from config");
+        setupScript.run();
+    }
+
+    function test_ParserRejectsLiquiditySettingsOnOtherVaultKinds() public {
+        OfferConfigurationHarness reader = new OfferConfigurationHarness();
+        vm.expectRevert("Only Liquidity vaults have refillShareBps or hardWallTargetBps");
+        reader.parse(
+            '{"pricers":{},"quoters":{},"vaults":{"proceeds":{"kind":"proceeds","instanceId":0,"withdrawalDestination":"0x0000000000000000000000000000000000000001","refillTargetBps":0,"hardWallTargetBps":500}},"feeConfigs":{},"offers":{}}'
+        );
     }
 
     function test_ParserRejectsUnknownFlow() public {

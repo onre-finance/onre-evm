@@ -122,6 +122,13 @@ struct ConfigurableVault {
     address withdrawalDestination;
     uint16 refillTargetBps;
     bool exists;
+    /// @dev Share of a buy's net input routed to this Liquidity vault, capped by its remaining
+    /// deficit to `refillTargetBps`; the rest goes to proceeds. Zero disables buy refills and
+    /// 10,000 fills the whole deficit first. Appended in a new slot, so existing vaults read zero.
+    uint16 refillShareBps;
+    /// @dev Prop AMM hard-wall target as a fraction of managed-token TVL, separate from the refill
+    /// target. Zero means no separate target; see `OnReMath._curveTargetBps`.
+    uint16 hardWallTargetBps;
 }
 
 struct BufferState {

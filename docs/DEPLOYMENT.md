@@ -16,7 +16,11 @@ configuration references; contract IDs are still derived by `OnReIds`.
 - Quoters specify `kind` (`nav`, `navPermissionless`, or `propAmm`) and `instanceId`.
   Prop AMM definitions also specify their exact managed/asset pair and `config`.
 - Vaults specify `kind` (`fee`, `proceeds`, `liquidity`, or `bufferReserve`),
-  `instanceId`, `withdrawalDestination`, and `refillTargetBps`.
+  `instanceId`, `withdrawalDestination`, and `refillTargetBps`. Liquidity vaults may
+  add `refillShareBps` and `hardWallTargetBps`; both default to zero when absent, and
+  other vault kinds reject them. Setup applies them to a vault it creates. For an
+  existing vault, setup only checks them and stops on a mismatch; the boss changes
+  them separately with `setLiquidityVaultSettings`.
 - Fee configs specify `instanceId`, `basisPoints`, `minimumFeeAmount`, and their
   named `feeVault`. Different offers can reference different fee configs and quoters.
 - Offers specify `direction` (`assetToManaged` or `managedToAsset`), an `instanceId`

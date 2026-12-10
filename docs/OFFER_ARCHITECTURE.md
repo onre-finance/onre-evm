@@ -60,7 +60,7 @@ flowchart TB
         ManagedToken["<b>Managed token</b><br/>Diamond has mint and burn authority<br/>no pre-minted inventory"]
         FeeVault["<b>Fee vault</b><br/>ConfigurableVault kind = Fee<br/>per-token logical balance"]
         ProceedsVault["<b>Proceeds vault</b><br/>ConfigurableVault kind = Proceeds<br/>per-token logical balance"]
-        LiquidityVault["<b>Liquidity vault</b><br/>ConfigurableVault kind = Liquidity<br/>refill target<br/>per-token logical balance"]
+        LiquidityVault["<b>Liquidity vault</b><br/>ConfigurableVault kind = Liquidity<br/>refill target, refill share<br/>hard-wall target<br/>per-token logical balance"]
     end
 
     subgraph Runtime["Runtime execution"]
@@ -329,11 +329,15 @@ existing buy-netting policy. This fixed-boundary behavior differs from the
 previously inspected Solana volume tracker; the Solana program is not changed here.
 
 For a Prop AMM sell, the raw NAV output is first checked against actual
-Liquidity-vault balance. The configured Liquidity vault's TVL refill target, if
-nonzero, caps the hard-wall reserve:
+Liquidity-vault balance. The vault's curve target caps the hard-wall reserve: the
+lower of its refill target and its hard-wall target, ignoring one that is zero.
+With neither set, the curve prices against the whole balance:
 
 ```text
-hardWallReserve   = min(actualLiquidity, TVL * refillTargetBps / 10_000)
+curveTargetBps    = lower nonzero of (refillTargetBps, hardWallTargetBps), else 0
+hardWallReserve   = curveTargetBps == 0
+                    ? actualLiquidity
+                    : min(actualLiquidity, TVL * curveTargetBps / 10_000)
 effectivePressure = decayedPreviousNetSells + currentNetSells + rawSellOutput
 dynamicWall       = actualLiquidity / (1 + sensitivity * effectivePressure / actualLiquidity)
 effectiveLiquidity = min(dynamicWall, hardWallReserve)
@@ -346,12 +350,23 @@ All curve operations use integer fixed-point arithmetic. The fractional-power
 approximation and cadence vectors match the corresponding Solana implementation.
 
 For `AssetToManaged`, the Diamond collects the input asset, accounts the fee in
-the Fee vault, refills the configured Liquidity vault up to its TVL target,
-accounts the remainder in the Proceeds vault, and mints the quoted managed-token
+the Fee vault, refills the configured Liquidity vault, accounts the remainder in
+the Proceeds vault, and mints the quoted managed-token
 output. For a permissionless offer the mint recipient is the settlement account,
 whose allowance lets the Diamond transfer the output to the user. The Diamond
 must have the managed token's mint authority; no pre-minted inventory is
 involved.
+
+The refill is `min(max(target - balance, 0), netInput * refillShareBps / 10_000)`,
+rounded down, where `netInput` is the input after the fee and the target is the
+vault's `refillTargetBps` of TVL. It is zero when either the target or the share
+is zero: a share of 10,000 fills the whole deficit first, and a share of zero
+disables buy refills. Vaults created before the share existed read zero. The
+boss (`DEFAULT_ADMIN_ROLE`) sets the share and the hard-wall target with
+`setLiquidityVaultSettings(vaultId, refillShareBps, hardWallTargetBps)`,
+Liquidity vaults only, each at most 10,000. `previewExecution` reports
+`liquidityRefillAmount` and `proceedsAmount` as zero; the split is computed at
+settlement and reported in `OfferExecuted`.
 
 Minted managed-token supply is circulating unless its holder is explicitly
 configured as an excluded-supply address.

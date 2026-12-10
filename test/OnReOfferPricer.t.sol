@@ -115,6 +115,8 @@ contract OnReOfferPricerTest is OnReAppTestBase {
     function test_LiquidityRefillTargetUsesTheCanonicalPricer() public {
         managedToken.mint(address(this), 1_000e9);
         bytes32 refillVault = app.createConfigurableVault(ConfigurableVaultKind.Liquidity, 1, vaultDestination, 1_000);
+        // A share of 10,000 fills the whole deficit before proceeds.
+        app.setLiquidityVaultSettings(refillVault, 10_000, 0);
         app.updateOfferConfigReferences(selectedBuyOfferId, navQuoterId, feeConfigId, proceedsVaultId, refillVault);
 
         // 10% of a 1,000 token supply is 100 USD at the canonical $1; at the offer's $2 it would

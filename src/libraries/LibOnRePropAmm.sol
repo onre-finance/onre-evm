@@ -13,6 +13,7 @@ import {
 import {ConfigurableVault, OfferConfig, OfferDirection, PropAmmConfig, PropAmmState} from "../types/OnReTypes.sol";
 import {LibOnReMarketStats} from "./LibOnReMarketStats.sol";
 import {LibOnRePropAmmMath} from "./LibOnRePropAmmMath.sol";
+import {OnReMath} from "./OnReMath.sol";
 import {MAX_BASIS_POINTS} from "./OnReConstants.sol";
 
 /// @notice Stateful pricing for the Proprietary Automated Market Maker (Prop AMM).
@@ -108,14 +109,13 @@ library LibOnRePropAmm {
         returns (uint256)
     {
         ConfigurableVault storage vault = LibOnReStorage._appStorage().configurableVaults[offer.liquidityVaultId];
-        if (vault.refillTargetBps == 0) return actualLiquidity;
+        uint16 targetBps = OnReMath._curveTargetBps(vault.refillTargetBps, vault.hardWallTargetBps);
+        if (targetBps == 0) return actualLiquidity;
 
         uint256 tvl = LibOnReMarketStats._currentTvl(state.managedToken);
         uint8 managedDecimals = LibOnReStorage._appStorage().managedTokenConfigs[state.managedToken].decimals;
         uint256 targetReserve = Math.mulDiv(
-            tvl,
-            uint256(vault.refillTargetBps) * 10 ** offer.tokenOutDecimals,
-            uint256(MAX_BASIS_POINTS) * 10 ** managedDecimals
+            tvl, uint256(targetBps) * 10 ** offer.tokenOutDecimals, uint256(MAX_BASIS_POINTS) * 10 ** managedDecimals
         );
         return actualLiquidity < targetReserve ? actualLiquidity : targetReserve;
     }

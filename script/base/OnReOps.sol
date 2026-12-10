@@ -56,6 +56,13 @@ abstract contract OnReOps is SafeScript {
         );
     }
 
+    function _setLiquidityVaultSettings(bytes32 vaultId, uint16 refillShareBps, uint16 hardWallTargetBps) internal {
+        _diamondCall(
+            "setLiquidityVaultSettings",
+            abi.encodeCall(IDiamondProxy.setLiquidityVaultSettings, (vaultId, refillShareBps, hardWallTargetBps))
+        );
+    }
+
     function _createFeeConfig(uint64 instanceId, uint16 basisPoints, uint256 minimumFeeAmount, bytes32 feeVaultId)
         internal
     {

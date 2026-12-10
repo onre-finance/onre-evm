@@ -134,6 +134,7 @@ event ConfigurableVaultCreated(
     uint16 refillTargetBps
 );
 event ConfigurableVaultUpdated(bytes32 indexed vaultId, address withdrawalDestination, uint16 refillTargetBps);
+event LiquidityVaultSettingsSet(bytes32 indexed vaultId, uint16 refillShareBps, uint16 hardWallTargetBps);
 event ConfigurableVaultAccrued(bytes32 indexed vaultId, address indexed token, uint256 amount, uint256 newBalance);
 event ConfigurableVaultWithdrawn(
     bytes32 indexed vaultId, address indexed token, address indexed destination, uint256 amount

@@ -19,6 +19,10 @@ contract OnReConfigurableVaultFacet {
         LibOnReVault._updateConfigurableVault(vaultId, withdrawalDestination, refillTargetBps);
     }
 
+    function setLiquidityVaultSettings(bytes32 vaultId, uint16 refillShareBps, uint16 hardWallTargetBps) external {
+        LibOnReVault._setLiquidityVaultSettings(vaultId, refillShareBps, hardWallTargetBps);
+    }
+
     function depositConfigurableVault(bytes32 vaultId, address token, uint256 amount) external {
         LibOnReVault._depositConfigurableVault(vaultId, token, amount);
     }

@@ -40,6 +40,9 @@ abstract contract OfferConfiguration is OnReOps {
         uint64 instanceId;
         address withdrawalDestination;
         uint16 refillTargetBps;
+        // Liquidity vaults only; optional in the config, zero when absent.
+        uint16 refillShareBps;
+        uint16 hardWallTargetBps;
         // Nonzero for vaults created by initializeBuffer; instance IDs are BUFFER's fixed 0/1/2 roles.
         address bufferManagedToken;
     }
@@ -184,11 +187,20 @@ abstract contract OfferConfiguration is OnReOps {
         vault.refillTargetBps = _u16(json, string.concat(p, ".refillTargetBps"));
         string[] memory keys = vm.parseJsonKeys(json, p);
         for (uint256 i; i < keys.length; ++i) {
-            if (!_is(keys[i], "bufferManagedToken")) continue;
-            vault.bufferManagedToken = vm.parseJsonAddress(json, string.concat(p, ".bufferManagedToken"));
-            require(vault.bufferManagedToken != address(0), "BUFFER managed token not set");
-            break;
+            if (_is(keys[i], "refillShareBps")) {
+                vault.refillShareBps = _u16(json, string.concat(p, ".refillShareBps"));
+            } else if (_is(keys[i], "hardWallTargetBps")) {
+                vault.hardWallTargetBps = _u16(json, string.concat(p, ".hardWallTargetBps"));
+            } else if (_is(keys[i], "bufferManagedToken")) {
+                vault.bufferManagedToken = vm.parseJsonAddress(json, string.concat(p, ".bufferManagedToken"));
+                require(vault.bufferManagedToken != address(0), "BUFFER managed token not set");
+            }
         }
+        require(
+            vault.kind == ConfigurableVaultKind.Liquidity
+                || (vault.refillShareBps == 0 && vault.hardWallTargetBps == 0),
+            "Only Liquidity vaults have refillShareBps or hardWallTargetBps"
+        );
     }
 
     /// BUFFER vaults use token-derived IDs, distinct from normal kind/instance IDs.

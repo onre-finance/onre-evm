@@ -227,11 +227,16 @@ abstract contract OfferSetup is OfferConfiguration {
             _createConfigurableVault(
                 definition.kind, definition.instanceId, definition.withdrawalDestination, definition.refillTargetBps
             );
+            if (definition.refillShareBps != 0 || definition.hardWallTargetBps != 0) {
+                _setLiquidityVaultSettings(vaultId, definition.refillShareBps, definition.hardWallTargetBps);
+            }
         }
         ConfigurableVault memory vault = IDiamondProxy(diamond).getConfigurableVault(vaultId);
         require(
             vault.kind == definition.kind && vault.withdrawalDestination == definition.withdrawalDestination
-                && vault.refillTargetBps == definition.refillTargetBps,
+                && vault.refillTargetBps == definition.refillTargetBps
+                && vault.refillShareBps == definition.refillShareBps
+                && vault.hardWallTargetBps == definition.hardWallTargetBps,
             "Existing vault differs from config"
         );
     }

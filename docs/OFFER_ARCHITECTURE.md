@@ -54,7 +54,7 @@ flowchart TB
 
     subgraph Configuration["Reusable offer configuration"]
         FeeConfig["<b>FeeConfig</b><br/>instance ID<br/>basis points<br/>minimum input-token fee<br/>feeVaultId<br/>enabled<br/>tokenDecimals (0 = unbound)"]
-        OfferConfig["<b>OfferConfig</b><br/>ID = hash(tokenIn, tokenOut, instanceId)<br/>tokenIn and tokenOut<br/>access, execution and derived direction<br/>quoterId and feeConfigId<br/>proceedsVaultId<br/>optional liquidityVaultId<br/>enabled"]
+        OfferConfig["<b>OfferConfig</b><br/>ID = hash(tokenIn, tokenOut, instanceId)<br/>tokenIn and tokenOut<br/>access, execution and derived direction<br/>quoterId and feeConfigId<br/>proceedsVaultId<br/>optional sourceVaultId, destinationVaultId<br/>enabled"]
         Whitelist["<b>Offer whitelist</b><br/>Whitelisted offers only<br/>offerConfigId -> account -> listed"]
     end
 
@@ -83,7 +83,7 @@ flowchart TB
     OfferConfig -->|"quoterId"| PropAmm
     OfferConfig -->|"feeConfigId"| FeeConfig
     OfferConfig -->|"proceedsVaultId"| ProceedsVault
-    OfferConfig -->|"liquidityVaultId"| LiquidityVault
+    OfferConfig -->|"sourceVaultId, destinationVaultId"| LiquidityVault
     FeeConfig -->|"feeVaultId"| FeeVault
     Whitelist -->|"offerConfigId"| OfferConfig
     Whitelist -.->|"caller must be listed"| TakeOffer
@@ -93,7 +93,7 @@ flowchart TB
     AppConfig -.->|"configures"| SettlementAccount
     SettlementAccount <-->|"permissionless input and output hop"| TakeOffer
     TokenConfig -->|"registered token"| ManagedToken
-    ManagedToken -.->|"mint output or burn input"| TakeOffer
+    ManagedToken -.->|"mint output without a source, burn input without a destination"| TakeOffer
     Request -->|"execution = Worker; either direction"| OfferConfig
     Fulfill -->|"settles escrowed input"| Request
 
@@ -194,6 +194,61 @@ both or neither                         -> reject
 immutable. The referenced
 Quoter, FeeConfig, and vaults can be replaced by governance while preserving
 the route identity.
+
+## Source and destination custody
+
+Each offer names up to two Liquidity vaults, as on Solana:
+
+- `sourceVaultId`, output custody: the output is paid from this vault's balance
+  of `tokenOut`. Required for a sell. Optional for a buy: without one the
+  managed output is minted; with one it is paid from the vault's managed-token
+  inventory, and a shortfall reverts with `InsufficientLiquidityError` instead
+  of minting.
+- `destinationVaultId`, input custody, optional: a buy routes its refill share of
+  the net input here, up to the vault's target, and the rest to proceeds. A sell
+  accounts its whole net managed input here instead of burning it.
+
+Both must be `Liquidity` vaults. One vault may hold both roles, because balances
+are kept per token. Both are set at creation through `MakeOfferConfigParams`, and
+afterwards by the boss with
+`updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId)`,
+which replaces all five references under the creation rules, zero clearing a
+vault. It reverts with `NoChangeError` only when none of the five changes.
+`OfferConfigCreated` and `OfferConfigReferencesUpdated` carry both vaults, with
+`sourceVaultId` followed by `destinationVaultId` as their last two fields, and each
+successful update emits `OfferConfigReferencesUpdated` once. `getOfferConfig`
+returns the destination as its seventeenth word.
+
+`sourceVaultId` occupies the slot of the former single `liquidityVaultId` and
+`destinationVaultId` is appended, so deployed offers keep their behaviour without
+a migration: a sell's liquidity vault is its source, and a buy without one still
+mints. A deployed buy that named a liquidity vault for refills would read it as
+its source; none exists on Ethereum mainnet, and the upgrade rehearsal asserts it.
+Such an offer must have its references re-set with the upgrade; see
+`DEPLOYMENT.md`.
+
+A buy's source vault is stocked with the managed token by anyone through
+`depositConfigurableVault(vaultId, managedToken, amount)` after approving the
+Diamond; `DepositLiquidityVault.s.sol` deposits asset tokens only and refuses a
+buy without a destination. `previewExecution` of such a buy reverts with
+`InsufficientLiquidityError` when the source cannot pay the quote; the debit
+checks again at settlement.
+
+A fill that only moves managed tokens (a buy paid from inventory, a sell kept in
+its destination) settles BUFFER at the point the mint or burn would have, as
+Solana accrues on every trade. It accrues the same amount as a minting or burning
+fill over the same time, and does nothing while the Diamond is not the token's
+Buffer controller.
+
+Managed tokens held in a source or destination vault sit in the Diamond and count
+as circulating supply and TVL under the default policy: the Diamond cannot be an
+excluded-supply address without also excluding the BUFFER reserve. That supply
+feeds the refill targets and the Prop AMM hard-wall targets.
+
+Prop AMM-quoted buys are still priced at NAV and do not need a destination; on
+Solana a Prop AMM buy needs one as its curve liquidity, which arrives here with
+the symmetric curve. The Solana Haircut vault has no equivalent yet: a Prop AMM
+sell without a destination burns its whole net input.
 
 ## Selecting a Pricer
 
@@ -303,7 +358,9 @@ return layout is different; `DEPLOYMENT.md` describes the switch.
 
 `OfferConfigCreated` and `OfferExecuted` carry the offer's `OfferAccess` as
 `access` (indexed in `OfferExecuted`), in the position that held the legacy
-`flow` and with the same `uint8` encoding, so their topics are unchanged:
+`flow` and with the same `uint8` encoding, which leaves the `OfferExecuted` topic
+unchanged. `OfferConfigCreated` changed its topic for another reason: the custody
+split appended `destinationVaultId` (see `DEPLOYMENT.md`):
 
 | Stored modes | Emitted `access` |
 | --- | --- |
@@ -422,7 +479,7 @@ existing buy-netting policy. This fixed-boundary behavior differs from the
 previously inspected Solana volume tracker; the Solana program is not changed here.
 
 For a Prop AMM sell, the raw NAV output is first checked against actual
-Liquidity-vault balance. The vault's curve target caps the hard-wall reserve: the
+source-vault balance. The vault's curve target caps the hard-wall reserve: the
 lower of its refill target and its hard-wall target, ignoring one that is zero.
 With neither set, the curve prices against the whole balance:
 
@@ -443,12 +500,12 @@ All curve operations use integer fixed-point arithmetic. The fractional-power
 approximation and cadence vectors match the corresponding Solana implementation.
 
 For `AssetToManaged`, the Diamond collects the input asset, accounts the fee in
-the Fee vault, refills the configured Liquidity vault, accounts the remainder in
-the Proceeds vault, and mints the quoted managed-token
-output. For a permissionless offer the mint recipient is the settlement account,
-whose allowance lets the Diamond transfer the output to the user. The Diamond
-must have the managed token's mint authority; no pre-minted inventory is
-involved.
+the Fee vault, refills the destination vault, accounts the remainder in
+the Proceeds vault, and mints the quoted managed-token output, or pays it from
+the source vault's inventory when the offer has one. For a permissionless offer
+the output recipient is the settlement account, whose allowance lets the Diamond
+transfer the output to the user. A minting offer needs the Diamond to hold the
+managed token's mint authority.
 
 The refill is `min(max(target - balance, 0), netInput * refillShareBps / 10_000)`,
 rounded down, where `netInput` is the input after the fee and the target is the
@@ -465,8 +522,8 @@ Minted managed-token supply is circulating unless its holder is explicitly
 configured as an excluded-supply address.
 
 For `ManagedToAsset`, the Diamond pulls or has already escrowed the managed-token
-input, accounts the input fee, burns the net input, debits the configured
-Liquidity vault, and transfers the asset output. Permissionless execution sends
+input, accounts the input fee, burns the net input (or, with a destination vault,
+accounts it there), debits the source vault, and transfers the asset output. Permissionless execution sends
 that output through the settlement account before it reaches the user.
 
 Every token transfer used by deposits, settlement, vault withdrawal, and

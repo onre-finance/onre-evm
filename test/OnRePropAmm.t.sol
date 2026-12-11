@@ -78,7 +78,7 @@ contract OnRePropAmmTest is OnReAppTestBase {
 
         vm.expectRevert(PropAmmConfigurationRequiredError.selector);
         app.updateOfferConfigReferences(
-            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, liquidityVaultId
+            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId
         );
 
         PropAmmConfig memory config = _basePropAmmTestConfig();
@@ -201,7 +201,9 @@ contract OnRePropAmmTest is OnReAppTestBase {
     function test_PropAmmSuitsAnyAccessAndIsBoundToItsPair() public {
         bytes32 propAmmId = _createConfiguredPropAmm(0, _basePropAmmTestConfig());
 
-        app.updateOfferConfigReferences(permissionedOfferId, propAmmId, feeConfigId, proceedsVaultId, liquidityVaultId);
+        app.updateOfferConfigReferences(
+            permissionedOfferId, propAmmId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId
+        );
         assertEq(app.getOfferConfig(permissionedOfferId).quoterId, propAmmId);
 
         MockUsd alternativeUsd = new MockUsd();
@@ -223,7 +225,8 @@ contract OnRePropAmmTest is OnReAppTestBase {
                 quoterId: propAmmId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: liquidityVaultId,
+                sourceVaultId: bytes32(0),
+                destinationVaultId: liquidityVaultId,
                 pricerId: bytes32(0)
             })
         );
@@ -277,7 +280,7 @@ contract OnRePropAmmTest is OnReAppTestBase {
     function test_PropAmmBuyUsesNavAndRelievesSharedInstancePressure() public {
         bytes32 propAmmId = _createConfiguredPropAmm(0, _basePropAmmTestConfig());
         app.updateOfferConfigReferences(
-            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, liquidityVaultId
+            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId
         );
         bytes32 sellOfferId = _makeOffer(
             address(managedToken), address(usd), OfferFlow.Permissionless, propAmmId, feeConfigId, liquidityVaultId
@@ -345,7 +348,7 @@ contract OnRePropAmmTest is OnReAppTestBase {
         config.epochDurationSeconds = 100;
         bytes32 propAmmId = _createConfiguredPropAmm(0, config);
         app.updateOfferConfigReferences(
-            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, liquidityVaultId
+            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId
         );
         bytes32 sellOfferId = _makeOffer(
             address(managedToken), address(usd), OfferFlow.Permissionless, propAmmId, feeConfigId, liquidityVaultId

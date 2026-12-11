@@ -12,6 +12,7 @@ import {
     MakeOfferConfigParams,
     OfferAccess,
     OfferConfig,
+    OfferDirection,
     OfferExecution,
     TakeOfferParams
 } from "../../src/types/OnReTypes.sol";
@@ -86,7 +87,15 @@ contract OnReOfferUpgradeForkTest is Test {
         for (uint256 i; i < ids.length; ++i) {
             // Before the cut `getOfferConfig` still returns the legacy twelve-word view.
             assertEq(_offerConfigLength(ids[i]), 12 * 32, "pre-cut getOfferConfig shape");
-            if (!_offerView(ids[i]).enabled) {
+            // The old liquidity vault slot becomes the source vault. A buy that named one would
+            // start paying from that vault's managed inventory instead of minting, so none may.
+            LegacyOfferConfigView memory legacy = _offerView(ids[i]);
+            if (legacy.direction == uint8(OfferDirection.AssetToManaged)) {
+                assertEq(legacy.liquidityVaultId, bytes32(0), "live buy has a liquidity vault");
+            } else {
+                assertTrue(legacy.liquidityVaultId != bytes32(0), "live sell has no liquidity vault");
+            }
+            if (!legacy.enabled) {
                 vm.prank(SAFE);
                 app.setOfferConfigEnabled(ids[i], true);
             }
@@ -109,8 +118,8 @@ contract OnReOfferUpgradeForkTest is Test {
         // Instant offers work between the cut and the migration; only the stored instance ID is missing.
         _assertSame(beforeUpgrade, _observe(ids), "after cut");
         for (uint256 i; i < ids.length; ++i) {
-            // Same selector, new layout: the stored `OfferConfig`, sixteen static words.
-            assertEq(_offerConfigLength(ids[i]), 16 * 32, "post-cut getOfferConfig shape");
+            // Same selector, new layout: the stored `OfferConfig`, seventeen static words.
+            assertEq(_offerConfigLength(ids[i]), 17 * 32, "post-cut getOfferConfig shape");
             OfferConfig memory offer = app.getOfferConfig(ids[i]);
             assertEq(offer.instanceId, 0);
             assertEq(
@@ -122,6 +131,7 @@ contract OnReOfferUpgradeForkTest is Test {
             assertEq(app.getFeeConfig(offer.feeConfigId).tokenDecimals, 0, "live fee config reads bound");
         }
         _assertCanonicalPricer(ids, canonicalPricerId, pricerBefore);
+        _assertCustody(ids, beforeUpgrade);
 
         vm.prank(SAFE);
         assertEq(app.migrateOfferConfigs(ids), 3);
@@ -159,6 +169,17 @@ contract OnReOfferUpgradeForkTest is Test {
         assertEq(app.marketStats(ONYC).nav, nav);
     }
 
+    /// @dev A live sell's liquidity vault reads as its source, and no live offer has a destination,
+    /// so buys keep minting and sells keep burning.
+    function _assertCustody(bytes32[] memory ids, Observation[] memory beforeUpgrade) private view {
+        for (uint256 i; i < ids.length; ++i) {
+            OfferConfig memory offer = app.getOfferConfig(ids[i]);
+            assertEq(offer.sourceVaultId, beforeUpgrade[i].offerView.liquidityVaultId, "source vault changed");
+            assertEq(offer.destinationVaultId, bytes32(0), "live offer has a destination vault");
+            assertEq(uint256(vm.load(DIAMOND, bytes32(_offerSlot(ids[i]) + 8))), 0, "destination slot not empty");
+        }
+    }
+
     function _pricerView(bytes32 pricerId) private view returns (bytes memory data) {
         bool ok;
         (ok, data) = DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.getPricer, (pricerId)));
@@ -188,7 +209,8 @@ contract OnReOfferUpgradeForkTest is Test {
                 quoterId: live.quoterId,
                 feeConfigId: live.feeConfigId,
                 proceedsVaultId: live.proceedsVaultId,
-                liquidityVaultId: live.liquidityVaultId,
+                sourceVaultId: live.sourceVaultId,
+                destinationVaultId: live.destinationVaultId,
                 pricerId: bytes32(0)
             })
         );
@@ -217,7 +239,8 @@ contract OnReOfferUpgradeForkTest is Test {
                 quoterId: live.quoterId,
                 feeConfigId: live.feeConfigId,
                 proceedsVaultId: live.proceedsVaultId,
-                liquidityVaultId: live.liquidityVaultId,
+                sourceVaultId: live.sourceVaultId,
+                destinationVaultId: live.destinationVaultId,
                 pricerId: bytes32(0)
             })
         );
@@ -329,7 +352,7 @@ contract OnReOfferUpgradeForkTest is Test {
         (bool ok, bytes memory data) = DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.getOfferConfig, (id)));
         assertTrue(ok, "getOfferConfig reverted");
         if (data.length == 12 * 32) return abi.decode(data, (LegacyOfferConfigView));
-        assertEq(data.length, 16 * 32, "unknown getOfferConfig shape");
+        assertEq(data.length, 17 * 32, "unknown getOfferConfig shape");
         OfferConfig memory stored = abi.decode(data, (OfferConfig));
         offer = LegacyOfferConfigView({
             tokenIn: stored.tokenIn,
@@ -338,7 +361,7 @@ contract OnReOfferUpgradeForkTest is Test {
             quoterId: stored.quoterId,
             feeConfigId: stored.feeConfigId,
             proceedsVaultId: stored.proceedsVaultId,
-            liquidityVaultId: stored.liquidityVaultId,
+            liquidityVaultId: stored.sourceVaultId,
             tokenOut: stored.tokenOut,
             tokenOutDecimals: stored.tokenOutDecimals,
             tokenInDecimals: stored.tokenInDecimals,

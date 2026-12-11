@@ -102,6 +102,8 @@ abstract contract OnReAppTestBase is Test, OnReDiamondTestHelper {
         );
     }
 
+    /// @dev `liquidityVault` has the meaning the single liquidity vault had before custody was split:
+    /// a sell's source, or a buy's destination.
     function _makeOffer(
         address tokenIn,
         address tokenOut,
@@ -110,6 +112,7 @@ abstract contract OnReAppTestBase is Test, OnReDiamondTestHelper {
         bytes32 feeConfig,
         bytes32 liquidityVault
     ) internal returns (bytes32) {
+        bool isSell = _isRegisteredManagedToken(tokenIn);
         return app.makeOfferConfig(
             MakeOfferConfigParams({
                 tokenIn: tokenIn,
@@ -120,10 +123,18 @@ abstract contract OnReAppTestBase is Test, OnReDiamondTestHelper {
                 quoterId: quoter,
                 feeConfigId: feeConfig,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: liquidityVault,
+                sourceVaultId: isSell ? liquidityVault : bytes32(0),
+                destinationVaultId: isSell ? bytes32(0) : liquidityVault,
                 pricerId: bytes32(0)
             })
         );
+    }
+
+    /// @dev Reads `managedTokenConfigs[token].exists` from storage, so a pending `vm.expectRevert`
+    /// still applies to the call that follows.
+    function _isRegisteredManagedToken(address token) internal view returns (bool) {
+        bytes32 slot = keccak256(abi.encode(token, APP_STORAGE_LOCATION));
+        return (uint256(vm.load(address(app), slot)) >> 16) & 0xff != 0;
     }
 
     function _createConfiguredPropAmm(uint64 instanceId, PropAmmConfig memory config)

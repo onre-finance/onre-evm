@@ -172,7 +172,9 @@ struct OfferConfig {
     bytes32 quoterId;
     bytes32 feeConfigId;
     bytes32 proceedsVaultId;
-    bytes32 liquidityVaultId;
+    /// @dev Output-token custody, a Liquidity vault: the output is paid from its inventory. Zero
+    /// mints the managed output of a buy; a sell requires one. Holds what was `liquidityVaultId`.
+    bytes32 sourceVaultId;
     address tokenOut;
     uint8 tokenOutDecimals;
     uint8 tokenInDecimals;
@@ -184,6 +186,9 @@ struct OfferConfig {
     /// @dev Pricer that prices this offer's trades; zero selects the managed token's canonical
     /// USD Pricer (instance 0). Token-wide values never follow this choice.
     bytes32 pricerId;
+    /// @dev Input-token custody, a Liquidity vault; zero when absent. A buy routes its refill
+    /// share of the net input here, a sell the whole net managed input, which is then not burned.
+    bytes32 destinationVaultId;
 }
 
 struct MakeOfferConfigParams {
@@ -195,7 +200,10 @@ struct MakeOfferConfigParams {
     bytes32 quoterId;
     bytes32 feeConfigId;
     bytes32 proceedsVaultId;
-    bytes32 liquidityVaultId;
+    /// @dev Zero mints a buy's output; required for a sell.
+    bytes32 sourceVaultId;
+    /// @dev Zero when absent.
+    bytes32 destinationVaultId;
     /// @dev Zero selects the managed token's canonical USD Pricer.
     bytes32 pricerId;
 }

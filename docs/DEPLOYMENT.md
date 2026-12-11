@@ -51,8 +51,14 @@ configuration references; contract IDs are still derived by `OnReIds`.
   boss calls `removeFromWhitelist`. Other access modes reject the key. The older `flow` key
   is still accepted on its own and means the offer created before instance IDs:
   `permissioned` is instance 0, `permissionless` instance 1, and `worker` instance 2,
-  with `worker` being permissionless. `liquidityVault: "none"` encodes
-  a zero liquidity-vault reference. Sells require a named liquidity-kind vault.
+  with `worker` being permissionless. `sourceVault` and `destinationVault` name the
+  offer's output and input custody, liquidity-kind vaults, `"none"` when absent; one
+  of them may be omitted and then reads `"none"`. Sells require a source. When an
+  existing offer's references or either vault differ, setup sends one
+  `updateOfferConfigReferences` with all of them.
+  The older `liquidityVault` key is still accepted on its own with its old meaning:
+  a sell's source, or a buy's destination. Giving it with either new key is an error.
+  See "Source and destination custody" in `OFFER_ARCHITECTURE.md`.
   Each offer requires an explicit `enabled` boolean; setup reconciles that state on-chain.
 
 A named pricer reference must match the offer's managed token and its canonical
@@ -167,10 +173,11 @@ mistake as a whitelisted instant offer; after the migration it is permissionless
 worker again and its open requests can be filled.
 
 `getOfferConfig(bytes32)` keeps its selector, `0x87982501`, but returns a
-different layout after the cut: the stored `OfferConfig`, sixteen static words,
+different layout after the cut: the stored `OfferConfig`, seventeen static words,
 instead of the twelve-word view. `instanceId` and `execution` now follow
-`direction`, so every later field moves, and `pressureQuoterId` and `pricerId`
-are appended. A client still on the old ABI either fails to decode the result
+`direction`, so every later field moves, the former `liquidityVaultId` is named
+`sourceVaultId`, and `pressureQuoterId`, `pricerId` and `destinationVaultId` are
+appended. A client still on the old ABI either fails to decode the result
 after the cut or gets wrong values, depending on how strict its decoder is (for
 example, the old layout expects the booleans `enabled` and `exists` in words where
 the new layout carries other fields), so it must not be relied on either way. A
@@ -190,15 +197,47 @@ a log and no transaction; any other failure stops it with the Diamond's error.
 
 The `OfferConfigCreated` and `OfferExecuted` events rename their `flow` field to
 `access` and carry the offer's access in it (`0` Permissioned, `1` Permissionless,
-`2` Whitelisted). Its position, its `uint8` encoding, its indexing, and the event
-topics are unchanged, so raw log decoding is unaffected; code that reads the field
-by name from the ABI, such as the generated Java event classes, must use `access`.
-In the legacy `flow` field `2` meant a worker offer; read execution from
-`getOfferConfig` or `OfferConfigModeSet` instead.
+`2` Whitelisted). Its position, its `uint8` encoding and its indexing are
+unchanged. Code that reads the field by name from the ABI, such as the generated
+Java event classes, must use `access`. In the legacy `flow` field `2` meant a
+worker offer; read execution from `getOfferConfig` or `OfferConfigModeSet` instead.
+The `OfferExecuted` topic is unchanged, so its raw log decoding is unaffected.
+
+The two admin events `OfferConfigCreated` and `OfferConfigReferencesUpdated` gain
+`bytes32 destinationVaultId` as a new last field, not indexed, after
+`sourceVaultId` (the field that held `liquidityVaultId`). Their topics change, so
+an indexer of either event needs the new ABI and must match both the old topic for
+logs before the cut and the new one after it:
+
+| Event | Topic before the cut | Topic after the cut |
+| --- | --- | --- |
+| `OfferConfigCreated` | `0x31e9ba6df02f513baaffb3144815580e6377084abf68add3cae67b75571a5c5c` | `0x02866bf68830a290d2a5d4a2eeda09f62e858da2aa7051f0eab1597641753657` |
+| `OfferConfigReferencesUpdated` | `0x4a9e16bbcd2e8a7e1e6a62fad7e4fdabffb077c90c6c230bf690be5b622f8380` | `0x55e1fca3f448e88b783db23f44b65fa9b976351066dfbfbd1c2c0aabd79ad93c` |
 
 The cut also adds `addToWhitelist`, `removeFromWhitelist`, and `isWhitelisted`.
 The whitelist is a new mapping appended at the end of the application storage, so
 no existing state moves and no initializer is needed.
+
+The cut splits each offer's liquidity vault into a source and a destination vault
+(see "Source and destination custody" in `OFFER_ARCHITECTURE.md`). The old slot
+becomes the source vault, which is right for every sell. A buy that named a
+liquidity vault for refills would instead pay its output from that vault's
+managed-token inventory and, with none, revert every trade. Therefore:
+
+- Before the cut, read every deployed buy offer on chain and check that its
+  liquidity vault is zero. For any that is not, add one call to the cut's Safe
+  batch, after `diamondCut`:
+  `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, 0, oldVault)`
+  with its current quoter, fee config and proceeds vault. It clears the source and
+  makes the old vault the destination. Ethereum mainnet has no such offer; the fork
+  rehearsal asserts it.
+- Discard and rebuild every Safe transaction prepared before the cut that calls
+  `updateOfferConfigReferences` or `makeOfferConfig`. Both selectors change, and a
+  call with an old selector finds no facet and reverts:
+  `updateOfferConfigReferences` takes both custody vaults as its last two
+  arguments, source then destination, so its selector goes from `0x937e47d8` to
+  `0xcf205f63`. The `makeOfferConfig` parameter struct gained
+  `destinationVaultId`, so its selector goes from `0x1dc58eb8` to `0xae7cfefa`.
 
 `test/fork/OnReOfferUpgradeFork.t.sol` rehearses both steps against the live
 mainnet Diamond when `ETH_MAINNET_RPC_URL` is set, and checks that the live offers
@@ -223,8 +262,9 @@ USDG base units (the example is 10,000 USDG with six decimals):
 ONRE_ENV=ethereum-mainnet-live forge script script/DepositLiquidityVault.s.sol --sig "run(string,uint256)" "onyc-to-usdg-prop" 10000000000 --rpc-url "$ETH_MAINNET_RPC_URL"
 ```
 
-The deposit script reads that offer's asset token and named liquidity vault,
-checks the live offer's vault reference, requires the admin Safe to already hold
+The deposit script reads that offer's asset token and the liquidity vault that
+holds it (a sell's source, or a buy's destination), checks the live offer's vault
+reference, requires the admin Safe to already hold
 the funds, and prints any needed approval followed by the deposit call. It does
 not mint tokens, and funding is separate from offer creation.
 

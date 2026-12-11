@@ -117,7 +117,9 @@ contract OnReOfferPricerTest is OnReAppTestBase {
         bytes32 refillVault = app.createConfigurableVault(ConfigurableVaultKind.Liquidity, 1, vaultDestination, 1_000);
         // A share of 10,000 fills the whole deficit before proceeds.
         app.setLiquidityVaultSettings(refillVault, 10_000, 0);
-        app.updateOfferConfigReferences(selectedBuyOfferId, navQuoterId, feeConfigId, proceedsVaultId, refillVault);
+        app.updateOfferConfigReferences(
+            selectedBuyOfferId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), refillVault
+        );
 
         // 10% of a 1,000 token supply is 100 USD at the canonical $1; at the offer's $2 it would
         // be 200 USD and take the whole payment.
@@ -277,16 +279,18 @@ contract OnReOfferPricerTest is OnReAppTestBase {
         app.setPricerEnabled(secondPricerId, false);
         vm.expectRevert(abi.encodeWithSelector(PricerDisabledError.selector, secondPricerId));
         app.updateOfferConfigReferences(
-            selectedBuyOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, bytes32(0)
+            selectedBuyOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, bytes32(0), bytes32(0)
         );
 
         app.setPricerEnabled(pricerId, false);
         vm.expectRevert(abi.encodeWithSelector(PricerDisabledError.selector, pricerId));
-        app.updateOfferConfigReferences(permissionlessOfferId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0));
+        app.updateOfferConfigReferences(
+            permissionlessOfferId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId
+        );
 
         app.setPricerEnabled(secondPricerId, true);
         app.updateOfferConfigReferences(
-            selectedBuyOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, bytes32(0)
+            selectedBuyOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, bytes32(0), bytes32(0)
         );
         assertEq(app.getOfferConfig(selectedBuyOfferId).pricerId, secondPricerId);
     }
@@ -328,7 +332,8 @@ contract OnReOfferPricerTest is OnReAppTestBase {
             quoterId: navQuoterId,
             feeConfigId: feeConfigId,
             proceedsVaultId: proceedsVaultId,
-            liquidityVaultId: bytes32(0),
+            sourceVaultId: bytes32(0),
+            destinationVaultId: bytes32(0),
             pricerId: offerPricerId
         });
     }

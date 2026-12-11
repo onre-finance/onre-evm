@@ -117,7 +117,8 @@ contract OnReFeeConfigDecimalsTest is OnReAppTestBase {
             quoterId: navQuoterId,
             feeConfigId: freshFeeConfigId,
             proceedsVaultId: proceedsVaultId,
-            liquidityVaultId: liquidityVaultId,
+            sourceVaultId: bytes32(0),
+            destinationVaultId: liquidityVaultId,
             pricerId: bytes32(0)
         });
         vm.expectRevert(abi.encodeWithSelector(FeeConfigTokenDecimalsMismatchError.selector, freshFeeConfigId, 9, 6));
@@ -126,6 +127,7 @@ contract OnReFeeConfigDecimalsTest is OnReAppTestBase {
         // A 9-decimal input token matches.
         params.tokenIn = address(managedToken);
         params.tokenOut = address(usd);
+        (params.sourceVaultId, params.destinationVaultId) = (liquidityVaultId, bytes32(0));
         bytes32 sellOfferId = app.makeOfferConfig(params);
         assertEq(app.getOfferConfig(sellOfferId).feeConfigId, freshFeeConfigId);
     }
@@ -134,10 +136,17 @@ contract OnReFeeConfigDecimalsTest is OnReAppTestBase {
         app.setFeeConfigTokenDecimals(freshFeeConfigId, 9);
         vm.expectRevert(abi.encodeWithSelector(FeeConfigTokenDecimalsMismatchError.selector, freshFeeConfigId, 9, 6));
         app.updateOfferConfigReferences(
-            permissionlessOfferId, navPermissionlessQuoterId, freshFeeConfigId, proceedsVaultId, liquidityVaultId
+            permissionlessOfferId,
+            navPermissionlessQuoterId,
+            freshFeeConfigId,
+            proceedsVaultId,
+            bytes32(0),
+            liquidityVaultId
         );
 
-        app.updateOfferConfigReferences(workerOfferId, navQuoterId, freshFeeConfigId, proceedsVaultId, liquidityVaultId);
+        app.updateOfferConfigReferences(
+            workerOfferId, navQuoterId, freshFeeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0)
+        );
         assertEq(app.getOfferConfig(workerOfferId).feeConfigId, freshFeeConfigId);
     }
 
@@ -200,7 +209,12 @@ contract OnReFeeConfigDecimalsTest is OnReAppTestBase {
         // Pointing the mismatched offer at an unbound config restores it.
         bytes32 usdFeeConfigId = app.createFeeConfig(11, 100, 0, feeVaultId);
         app.updateOfferConfigReferences(
-            permissionlessOfferId, navPermissionlessQuoterId, usdFeeConfigId, proceedsVaultId, liquidityVaultId
+            permissionlessOfferId,
+            navPermissionlessQuoterId,
+            usdFeeConfigId,
+            proceedsVaultId,
+            bytes32(0),
+            liquidityVaultId
         );
         vm.prank(user);
         assertEq(app.takeOffer(_takeOfferParams(permissionlessOfferId, 100e6)), 99e9);
@@ -253,7 +267,12 @@ contract OnReFeeConfigDecimalsTest is OnReAppTestBase {
         // 10 bps of 100 USD is 0.1 USD, below the 2 USD floor, so the floor is charged.
         bytes32 floorFeeConfigId = app.createFeeConfig(12, 10, 2e6, feeVaultId);
         app.updateOfferConfigReferences(
-            permissionlessOfferId, navPermissionlessQuoterId, floorFeeConfigId, proceedsVaultId, liquidityVaultId
+            permissionlessOfferId,
+            navPermissionlessQuoterId,
+            floorFeeConfigId,
+            proceedsVaultId,
+            bytes32(0),
+            liquidityVaultId
         );
         uint256 snapshot = vm.snapshotState();
         (ExecutionAccounting memory unboundPreview, uint256 unboundOut, uint256 unboundFees) = _takeAndRecord(100e6);
@@ -293,7 +312,8 @@ contract OnReFeeConfigDecimalsTest is OnReAppTestBase {
                 quoterId: navQuoterId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: liquidityVaultId,
+                sourceVaultId: bytes32(0),
+                destinationVaultId: liquidityVaultId,
                 pricerId: bytes32(0)
             })
         );

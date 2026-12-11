@@ -20,7 +20,9 @@ contract OnRePropAmmEpochsTest is OnReAppTestBase {
         config.curveExponentScaled = 10_000;
         config.wallSensitivityScaled = 10_000;
         pairId = _createConfiguredPropAmm(0, config);
-        app.updateOfferConfigReferences(permissionlessOfferId, pairId, feeConfigId, proceedsVaultId, liquidityVaultId);
+        app.updateOfferConfigReferences(
+            permissionlessOfferId, pairId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId
+        );
         sellOfferId = _makeOffer(
             address(managedToken), address(usd), OfferFlow.Permissionless, pairId, feeConfigId, liquidityVaultId
         );

@@ -62,18 +62,18 @@ library LibOnRePropAmm {
         view
         returns (uint256)
     {
-        uint256 actualLiquidity =
-            LibOnReStorage._appStorage().configurableVaultBalances[offer.liquidityVaultId][offer.tokenOut];
+        bytes32 sourceVaultId = offer.sourceVaultId;
+        uint256 actualLiquidity = LibOnReStorage._appStorage().configurableVaultBalances[sourceVaultId][offer.tokenOut];
         if (rawAmountOut > actualLiquidity) {
-            revert InsufficientLiquidityError(offer.liquidityVaultId, offer.tokenOut, actualLiquidity, rawAmountOut);
+            revert InsufficientLiquidityError(sourceVaultId, offer.tokenOut, actualLiquidity, rawAmountOut);
         }
         if (actualLiquidity == 0) {
-            revert InsufficientLiquidityError(offer.liquidityVaultId, offer.tokenOut, 0, rawAmountOut);
+            revert InsufficientLiquidityError(sourceVaultId, offer.tokenOut, 0, rawAmountOut);
         }
 
         uint256 hardWallReserve = _hardWallReserve(state, offer, actualLiquidity);
         if (hardWallReserve == 0) {
-            revert InsufficientLiquidityError(offer.liquidityVaultId, offer.tokenOut, 0, rawAmountOut);
+            revert InsufficientLiquidityError(sourceVaultId, offer.tokenOut, 0, rawAmountOut);
         }
 
         uint256 effectiveLiquidity =
@@ -108,7 +108,7 @@ library LibOnRePropAmm {
         view
         returns (uint256)
     {
-        ConfigurableVault storage vault = LibOnReStorage._appStorage().configurableVaults[offer.liquidityVaultId];
+        ConfigurableVault storage vault = LibOnReStorage._appStorage().configurableVaults[offer.sourceVaultId];
         uint16 targetBps = OnReMath._curveTargetBps(vault.refillTargetBps, vault.hardWallTargetBps);
         if (targetBps == 0) return actualLiquidity;
 

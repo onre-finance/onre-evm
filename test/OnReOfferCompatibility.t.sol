@@ -2,6 +2,7 @@
 pragma solidity 0.8.35;
 
 import {Vm} from "forge-std/Vm.sol";
+import {IDiamondLoupe} from "../src/diamond/contracts/interfaces/IDiamondLoupe.sol";
 import "../src/types/OnReAppEvents.sol";
 import "../src/types/OnReTypes.sol";
 import {OnReIds} from "../src/libraries/OnReIds.sol";
@@ -25,8 +26,13 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
     uint256 private constant OFFER_CONFIGS_MEMBER_INDEX = 6;
 
     bytes32 private constant OFFER_EXECUTED_TOPIC = 0xe97aa63f080aafac8f3fec798a034ae24510afd7ee9d260de1ba87a74b488a63;
+    /// @dev The custody split appended `destinationVaultId` to both admin events, so their topics
+    /// changed: `OfferConfigCreated` from 0x31e9ba6d...5c5c, `OfferConfigReferencesUpdated` from
+    /// 0x4a9e16bb...8380.
     bytes32 private constant OFFER_CONFIG_CREATED_TOPIC =
-        0x31e9ba6df02f513baaffb3144815580e6377084abf68add3cae67b75571a5c5c;
+        0x02866bf68830a290d2a5d4a2eeda09f62e858da2aa7051f0eab1597641753657;
+    bytes32 private constant OFFER_CONFIG_REFERENCES_UPDATED_TOPIC =
+        0x55e1fca3f448e88b783db23f44b65fa9b976351066dfbfbd1c2c0aabd79ad93c;
 
     function test_LiveMainnetOfferIdsAreStable() public pure {
         assertEq(_legacyOfferId(USDC, ONYC, OfferFlow.Permissionless), USDC_TO_ONYC_OFFER_ID);
@@ -79,7 +85,9 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         assertEq(_offerSlot(permissionlessOfferId, 1), navPermissionlessQuoterId);
         assertEq(_offerSlot(permissionlessOfferId, 2), feeConfigId);
         assertEq(_offerSlot(permissionlessOfferId, 3), proceedsVaultId);
-        assertEq(_offerSlot(permissionlessOfferId, 4), liquidityVaultId);
+        // Slot 4 held the single liquidity vault and now holds the source vault: a sell's, as before.
+        assertEq(_offerSlot(workerOfferId, 4), liquidityVaultId);
+        assertEq(_offerSlot(permissionlessOfferId, 4), bytes32(0));
         // Slot 5: tokenOut, tokenOutDecimals, tokenInDecimals, enabled, exists.
         assertEq(
             _offerSlot(permissionlessOfferId, 5),
@@ -88,6 +96,9 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
                     | uint256(1) << 184
             )
         );
+        // Appended after pressureQuoterId (6) and pricerId (7): the destination vault.
+        assertEq(_offerSlot(permissionlessOfferId, 8), liquidityVaultId);
+        assertEq(_offerSlot(workerOfferId, 8), bytes32(0));
     }
 
     function test_UserFacingSelectorsAreStable() public view {
@@ -99,9 +110,20 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         assertEq(app.getOfferConfig.selector, bytes4(0x87982501));
     }
 
+    function test_OfferAdminSelectorsChangedWithCustody() public view {
+        // Calls prepared against the old selectors find no facet and must be rebuilt.
+        assertEq(app.makeOfferConfig.selector, bytes4(0xae7cfefa));
+        assertEq(app.updateOfferConfigReferences.selector, bytes4(0xcf205f63));
+        IDiamondLoupe loupe = IDiamondLoupe(address(app));
+        assertTrue(loupe.facetAddress(bytes4(0xcf205f63)) != address(0));
+        // makeOfferConfig before the destination; the five-argument updateOfferConfigReferences.
+        assertEq(loupe.facetAddress(bytes4(0x1dc58eb8)), address(0));
+        assertEq(loupe.facetAddress(bytes4(0x937e47d8)), address(0));
+    }
+
     function test_GetOfferConfigReturnsTheStoredOfferConfig() public view {
         // Same selector as the legacy twelve-word view, but the layout is now the stored struct:
-        // sixteen static words, with instanceId and execution between direction and quoterId.
+        // seventeen static words, with instanceId and execution between direction and quoterId.
         _assertOfferConfigWords(
             permissionedOfferId,
             address(usd),
@@ -137,12 +159,20 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
     }
 
     function test_OfferEventTopicsAreStable() public pure {
-        // Carrying `OfferAccess` instead of the legacy `OfferFlow` keeps the `uint8` signature.
+        // Carrying `OfferAccess` instead of the legacy `OfferFlow` keeps `uint8`; the destination
+        // vault is the new last field.
         assertEq(
-            keccak256("OfferConfigCreated(bytes32,address,address,uint8,uint8,bytes32,bytes32,bytes32,bytes32)"),
+            keccak256(
+                "OfferConfigCreated(bytes32,address,address,uint8,uint8,bytes32,bytes32,bytes32,bytes32,bytes32)"
+            ),
             OFFER_CONFIG_CREATED_TOPIC
         );
         assertEq(OfferConfigCreated.selector, OFFER_CONFIG_CREATED_TOPIC);
+        assertEq(
+            keccak256("OfferConfigReferencesUpdated(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32)"),
+            OFFER_CONFIG_REFERENCES_UPDATED_TOPIC
+        );
+        assertEq(OfferConfigReferencesUpdated.selector, OFFER_CONFIG_REFERENCES_UPDATED_TOPIC);
         assertEq(
             keccak256("OfferExecuted(bytes32,address,uint8,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"),
             OFFER_EXECUTED_TOPIC
@@ -183,7 +213,7 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
     ) private view {
         (bool ok, bytes memory data) = address(app).staticcall(abi.encodeWithSelector(0x87982501, offerId));
         assertTrue(ok);
-        assertEq(data.length, 16 * 32);
+        assertEq(data.length, 17 * 32);
         bool isBuy = tokenOut == address(managedToken);
         assertEq(_word(data, 0), uint256(uint160(tokenIn)));
         assertEq(_word(data, 1), uint8(access));
@@ -193,7 +223,8 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         assertEq(bytes32(_word(data, 5)), quoterId);
         assertEq(bytes32(_word(data, 6)), feeConfigId);
         assertEq(bytes32(_word(data, 7)), proceedsVaultId);
-        assertEq(bytes32(_word(data, 8)), liquidityVaultId);
+        // Source vault: the sell's liquidity vault. A buy keeps its liquidity vault as destination.
+        assertEq(bytes32(_word(data, 8)), isBuy ? bytes32(0) : liquidityVaultId);
         assertEq(_word(data, 9), uint256(uint160(tokenOut)));
         assertEq(_word(data, 10), isBuy ? 9 : 6);
         assertEq(_word(data, 11), isBuy ? 6 : 9);
@@ -201,6 +232,7 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         assertEq(_word(data, 13), 1); // exists
         assertEq(_word(data, 14), 0); // pressureQuoterId
         assertEq(_word(data, 15), 0); // pricerId
+        assertEq(bytes32(_word(data, 16)), isBuy ? liquidityVaultId : bytes32(0)); // destinationVaultId
         // The typed getter decodes the same bytes.
         assertEq(keccak256(abi.encode(app.getOfferConfig(offerId))), keccak256(data));
     }

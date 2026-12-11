@@ -22,7 +22,7 @@ contract OnReLiquidityVaultSettingsTest is OnReAppTestBase {
         managedToken.mint(address(this), 1_000e9);
         refillVault = app.createConfigurableVault(ConfigurableVaultKind.Liquidity, 1, vaultDestination, 1_000);
         app.updateOfferConfigReferences(
-            permissionlessOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, refillVault
+            permissionlessOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, bytes32(0), refillVault
         );
     }
 
@@ -117,7 +117,8 @@ contract OnReLiquidityVaultSettingsTest is OnReAppTestBase {
                 quoterId: navQuoterId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: refillVault,
+                sourceVaultId: bytes32(0),
+                destinationVaultId: refillVault,
                 pricerId: bytes32(0)
             })
         );
@@ -189,7 +190,8 @@ contract OnReLiquidityVaultSettingsTest is OnReAppTestBase {
                 quoterId: propAmmId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: refillVault,
+                sourceVaultId: refillVault,
+                destinationVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );

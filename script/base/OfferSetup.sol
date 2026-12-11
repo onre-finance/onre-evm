@@ -159,9 +159,8 @@ abstract contract OfferSetup is OfferConfiguration {
                 quoterId: _ref(refs.quoters, definition.quoter),
                 feeConfigId: _ref(refs.fees, definition.feeConfig),
                 proceedsVaultId: _ref(refs.vaults, definition.proceedsVault),
-                liquidityVaultId: _is(definition.liquidityVault, "none")
-                    ? bytes32(0)
-                    : _ref(refs.vaults, definition.liquidityVault),
+                sourceVaultId: _optionalRef(refs.vaults, definition.sourceVault),
+                destinationVaultId: _optionalRef(refs.vaults, definition.destinationVault),
                 pricerId: bytes32(0)
             });
             bytes32 offerId = _ensureOffer(params, definition.enabled);
@@ -271,7 +270,10 @@ abstract contract OfferSetup is OfferConfiguration {
             if (_is(config.feeConfigs[i].feeVault, name)) return true;
         }
         for (uint256 i; i < config.offers.length; ++i) {
-            if (_is(config.offers[i].proceedsVault, name) || _is(config.offers[i].liquidityVault, name)) return true;
+            OfferDefinition memory offer = config.offers[i];
+            if (_is(offer.proceedsVault, name) || _is(offer.sourceVault, name) || _is(offer.destinationVault, name)) {
+                return true;
+            }
         }
         return false;
     }
@@ -355,7 +357,14 @@ abstract contract OfferSetup is OfferConfiguration {
                 "updateOfferConfigReferences",
                 abi.encodeCall(
                     IDiamondProxy.updateOfferConfigReferences,
-                    (offerId, params.quoterId, params.feeConfigId, params.proceedsVaultId, params.liquidityVaultId)
+                    (
+                        offerId,
+                        params.quoterId,
+                        params.feeConfigId,
+                        params.proceedsVaultId,
+                        params.sourceVaultId,
+                        params.destinationVaultId
+                    )
                 )
             );
         }
@@ -388,9 +397,11 @@ abstract contract OfferSetup is OfferConfiguration {
         return storedDecimals;
     }
 
+    /// @dev The references `updateOfferConfigReferences` sets.
     function _matches(OfferConfig memory offer, MakeOfferConfigParams memory params) private pure returns (bool) {
         return offer.quoterId == params.quoterId && offer.feeConfigId == params.feeConfigId
-            && offer.proceedsVaultId == params.proceedsVaultId && offer.liquidityVaultId == params.liquidityVaultId;
+            && offer.proceedsVaultId == params.proceedsVaultId && offer.sourceVaultId == params.sourceVaultId
+            && offer.destinationVaultId == params.destinationVaultId;
     }
 
     function _allocate(uint256 count) private pure returns (NamedIds memory) {
@@ -419,6 +430,10 @@ abstract contract OfferSetup is OfferConfiguration {
 
     function _ref(NamedIds memory collection, string memory name) private pure returns (bytes32) {
         return collection.ids[_index(collection, name)];
+    }
+
+    function _optionalRef(NamedIds memory collection, string memory name) private pure returns (bytes32) {
+        return _is(name, "none") ? bytes32(0) : _ref(collection, name);
     }
 
     function _exists(bytes memory query, bytes4 missingError) private view returns (bool) {

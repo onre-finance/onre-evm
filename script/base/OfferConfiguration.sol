@@ -70,7 +70,9 @@ abstract contract OfferConfiguration is OnReOps {
         string quoter;
         string feeConfig;
         string proceedsVault;
-        string liquidityVault;
+        // Liquidity vault names, "none" when absent; see `_offerCustody`.
+        string sourceVault;
+        string destinationVault;
         bool enabled;
         // Whitelisted offers only; optional in the config, empty when absent. Setup adds the
         // accounts missing from the offer's whitelist and never removes one.
@@ -160,7 +162,7 @@ abstract contract OfferConfiguration is OnReOps {
             offer.quoter = vm.parseJsonString(json, string.concat(p, ".quoter"));
             offer.feeConfig = vm.parseJsonString(json, string.concat(p, ".feeConfig"));
             offer.proceedsVault = vm.parseJsonString(json, string.concat(p, ".proceedsVault"));
-            offer.liquidityVault = vm.parseJsonString(json, string.concat(p, ".liquidityVault"));
+            (offer.sourceVault, offer.destinationVault) = _offerCustody(json, p, offer.direction);
             offer.enabled = vm.parseJsonBool(json, string.concat(p, ".enabled"));
             if (vm.keyExistsJson(json, string.concat(p, ".whitelist"))) {
                 require(offer.access == OfferAccess.Whitelisted, "Only whitelisted offers have a whitelist");
@@ -254,6 +256,11 @@ abstract contract OfferConfiguration is OnReOps {
         revert("Invalid BUFFER vault kind/instanceId");
     }
 
+    /// @dev The vault that holds the offer's asset token: a sell's source, or a buy's destination.
+    function _assetVault(OfferDefinition memory offer) internal pure returns (string memory) {
+        return offer.direction == OfferDirection.ManagedToAsset ? offer.sourceVault : offer.destinationVault;
+    }
+
     function _liquidityVaultId(Configuration memory config, string memory name) internal pure returns (bytes32) {
         require(!_is(name, "none"), "Offer has no liquidity vault");
         for (uint256 i; i < config.vaults.length; ++i) {
@@ -324,6 +331,26 @@ abstract contract OfferConfiguration is OnReOps {
         instanceId = _u64(json, string.concat(p, ".instanceId"));
         access = _access(vm.parseJsonString(json, string.concat(p, ".access")));
         execution = _execution(vm.parseJsonString(json, string.concat(p, ".execution")));
+    }
+
+    /// Offers name their custody with `sourceVault` and `destinationVault`, "none" when absent. One
+    /// of them may be omitted and then reads "none". The legacy `liquidityVault` key is still
+    /// accepted on its own, with its old meaning: a sell's source, or a buy's destination.
+    function _offerCustody(string memory json, string memory p, OfferDirection direction)
+        private
+        view
+        returns (string memory sourceVault, string memory destinationVault)
+    {
+        bool hasSource = vm.keyExistsJson(json, string.concat(p, ".sourceVault"));
+        bool hasDestination = vm.keyExistsJson(json, string.concat(p, ".destinationVault"));
+        if (vm.keyExistsJson(json, string.concat(p, ".liquidityVault"))) {
+            require(!hasSource && !hasDestination, "Use either liquidityVault or sourceVault and destinationVault");
+            string memory liquidityVault = vm.parseJsonString(json, string.concat(p, ".liquidityVault"));
+            return direction == OfferDirection.ManagedToAsset ? (liquidityVault, "none") : ("none", liquidityVault);
+        }
+        require(hasSource || hasDestination, "Offer custody vaults not set");
+        sourceVault = hasSource ? vm.parseJsonString(json, string.concat(p, ".sourceVault")) : "none";
+        destinationVault = hasDestination ? vm.parseJsonString(json, string.concat(p, ".destinationVault")) : "none";
     }
 
     /// Only instant permissionless trades route through the settlement account.

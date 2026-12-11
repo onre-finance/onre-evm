@@ -61,6 +61,12 @@
       "instanceId": 0,
       "withdrawalDestination": "0xbD590530dC8AD7427a526Bd071e4f3B6047B605E",
       "refillTargetBps": 0
+    },
+    "haircut": {
+      "kind": "haircut",
+      "instanceId": 0,
+      "withdrawalDestination": "0xbD590530dC8AD7427a526Bd071e4f3B6047B605E",
+      "refillTargetBps": 0
     }
   },
   "feeConfigs": {
@@ -118,7 +124,8 @@
       "quoter": "usdg-prop-amm",
       "feeConfig": "usdg-prop-fee",
       "proceedsVault": "usdg-prop-proceeds",
-      "liquidityVault": "usdg-liquidity"
+      "liquidityVault": "usdg-liquidity",
+      "haircutVault": "haircut"
     }
   }
 }

@@ -54,11 +54,20 @@ configuration references; contract IDs are still derived by `OnReIds`.
   with `worker` being permissionless. `sourceVault` and `destinationVault` name the
   offer's output and input custody, liquidity-kind vaults, `"none"` when absent; one
   of them may be omitted and then reads `"none"`. Sells require a source. When an
-  existing offer's references or either vault differ, setup sends one
+  existing offer's references or any of its vaults differ, setup sends one
   `updateOfferConfigReferences` with all of them.
   The older `liquidityVault` key is still accepted on its own with its old meaning:
   a sell's source, or a buy's destination. Giving it with either new key is an error.
   See "Source and destination custody" in `OFFER_ARCHITECTURE.md`.
+  `haircutVault` names the vault of kind `haircut` that keeps the haircut share of a
+  Prop AMM sell without a destination; it is optional in the config and reads
+  `"none"` when omitted. Exactly those sells need one, and creating such an offer
+  without it reverts with `HaircutVaultRequiredError`; every other offer must omit
+  it. It is part of the references setup compares and updates. Each committed
+  config defines a `haircut` vault, with the withdrawal destination of its other
+  vaults, and names it on its Prop AMM sell. See "Haircut vault: burning only the
+  paid share" in `OFFER_ARCHITECTURE.md`. To give a deployed offer its Haircut vault,
+  follow "Prop AMM sells and the Haircut vault" below rather than running setup.
   Each offer requires an explicit `enabled` boolean; setup reconciles that state on-chain.
 
 A named pricer reference must match the offer's managed token and its canonical
@@ -173,11 +182,11 @@ mistake as a whitelisted instant offer; after the migration it is permissionless
 worker again and its open requests can be filled.
 
 `getOfferConfig(bytes32)` keeps its selector, `0x87982501`, but returns a
-different layout after the cut: the stored `OfferConfig`, seventeen static words,
+different layout after the cut: the stored `OfferConfig`, eighteen static words,
 instead of the twelve-word view. `instanceId` and `execution` now follow
 `direction`, so every later field moves, the former `liquidityVaultId` is named
-`sourceVaultId`, and `pressureQuoterId`, `pricerId` and `destinationVaultId` are
-appended. A client still on the old ABI either fails to decode the result
+`sourceVaultId`, and `pressureQuoterId`, `pricerId`, `destinationVaultId` and
+`haircutVaultId` are appended. A client still on the old ABI either fails to decode the result
 after the cut or gets wrong values, depending on how strict its decoder is (for
 example, the old layout expects the booleans `enabled` and `exists` in words where
 the new layout carries other fields), so it must not be relied on either way. A
@@ -204,15 +213,20 @@ worker offer; read execution from `getOfferConfig` or `OfferConfigModeSet` inste
 The `OfferExecuted` topic is unchanged, so its raw log decoding is unaffected.
 
 The two admin events `OfferConfigCreated` and `OfferConfigReferencesUpdated` gain
-`bytes32 destinationVaultId` as a new last field, not indexed, after
-`sourceVaultId` (the field that held `liquidityVaultId`). Their topics change, so
-an indexer of either event needs the new ABI and must match both the old topic for
-logs before the cut and the new one after it:
+`bytes32 destinationVaultId` and then `bytes32 haircutVaultId` as new last fields,
+not indexed, after `sourceVaultId` (the field that held `liquidityVaultId`). Their
+topics change, so an indexer of either event needs the new ABI and must match both
+the old topic for logs before the cut and the new one after it:
 
 | Event | Topic before the cut | Topic after the cut |
 | --- | --- | --- |
-| `OfferConfigCreated` | `0x31e9ba6df02f513baaffb3144815580e6377084abf68add3cae67b75571a5c5c` | `0x02866bf68830a290d2a5d4a2eeda09f62e858da2aa7051f0eab1597641753657` |
-| `OfferConfigReferencesUpdated` | `0x4a9e16bbcd2e8a7e1e6a62fad7e4fdabffb077c90c6c230bf690be5b622f8380` | `0x55e1fca3f448e88b783db23f44b65fa9b976351066dfbfbd1c2c0aabd79ad93c` |
+| `OfferConfigCreated` | `0x31e9ba6df02f513baaffb3144815580e6377084abf68add3cae67b75571a5c5c` | `0x352046f9fd9b32d2d7a765c498c591042f09253595d0109fc2c952988bfac28c` |
+| `OfferConfigReferencesUpdated` | `0x4a9e16bbcd2e8a7e1e6a62fad7e4fdabffb077c90c6c230bf690be5b622f8380` | `0xb248378314a8de66fb5210a170012cb5441168b52301d1a1cd59169fece4e009` |
+
+A Diamond cut to the custody change alone, without the Haircut vault, emits the
+intermediate topics `0x02866bf68830a290d2a5d4a2eeda09f62e858da2aa7051f0eab1597641753657`
+and `0x55e1fca3f448e88b783db23f44b65fa9b976351066dfbfbd1c2c0aabd79ad93c`, and
+its `getOfferConfig` returns seventeen words.
 
 The cut also adds `addToWhitelist`, `removeFromWhitelist`, and `isWhitelisted`.
 The whitelist is a new mapping appended at the end of the application storage, so
@@ -227,21 +241,66 @@ managed-token inventory and, with none, revert every trade. Therefore:
 - Before the cut, read every deployed buy offer on chain and check that its
   liquidity vault is zero. For any that is not, add one call to the cut's Safe
   batch, after `diamondCut`:
-  `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, 0, oldVault)`
+  `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, 0, oldVault, 0)`
   with its current quoter, fee config and proceeds vault. It clears the source and
   makes the old vault the destination. Ethereum mainnet has no such offer; the fork
   rehearsal asserts it.
 - Discard and rebuild every Safe transaction prepared before the cut that calls
   `updateOfferConfigReferences` or `makeOfferConfig`. Both selectors change, and a
   call with an old selector finds no facet and reverts:
-  `updateOfferConfigReferences` takes both custody vaults as its last two
-  arguments, source then destination, so its selector goes from `0x937e47d8` to
-  `0xcf205f63`. The `makeOfferConfig` parameter struct gained
-  `destinationVaultId`, so its selector goes from `0x1dc58eb8` to `0xae7cfefa`.
+  `updateOfferConfigReferences` takes both custody vaults and then the Haircut
+  vault as its last three arguments, so its selector goes from `0x937e47d8` to
+  `0x4701bd20`. The `makeOfferConfig` parameter struct gained
+  `destinationVaultId` and `haircutVaultId`, so its selector goes from
+  `0x1dc58eb8` to `0x58fd8082`. (The custody change alone had `0xcf205f63` and
+  `0xae7cfefa`; those are gone as well.)
 
 `test/fork/OnReOfferUpgradeFork.t.sol` rehearses both steps against the live
 mainnet Diamond when `ETH_MAINNET_RPC_URL` is set, and checks that the live offers
-return the same views, previews, and trade outputs afterwards.
+return the same views, previews, trade outputs and managed-token supply afterwards.
+
+### Prop AMM sells and the Haircut vault
+
+After the cut, a Prop AMM sell without a destination burns only the share of its
+net input it paid for and keeps the rest in its Haircut vault (see "Haircut vault:
+burning only the paid share" in `OFFER_ARCHITECTURE.md`). A deployed offer has no
+Haircut vault: its new slot reads zero, and such an offer keeps burning its whole
+net input, exactly as before the cut, so its users notice nothing. It is not
+rejected, unlike on Solana, where such an offer cannot exist. New offers and every
+reference update must name a Haircut vault for these sells.
+
+On Ethereum mainnet `onyc-to-usdg-prop` (`0x86092dbbf68dd31d80637436a5709cacee0b8dfc80749269d769089ca48b1535`)
+is such an offer according to `script/config/ethereum-mainnet-live.json`; the fork
+rehearsal logs every live one. To start keeping its haircut after the cut and the
+migration, the admin Safe executes one hand-built batch of two calls:
+
+1. `createConfigurableVault(4, 0, <withdrawal destination>, 0)`: kind 4 is
+   `Haircut`, so the vault ID is `OnReIds._configurableVaultId(Haircut, 0)`.
+2. `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, 0, haircutVaultId)`,
+   with `quoterId`, `feeConfigId`, `proceedsVaultId` and `sourceVaultId` copied
+   from the offer's current on-chain references (read them with
+   `getOfferConfig(offerConfigId)` just before building the batch), destination
+   zero, and the new vault's ID.
+
+This is the default procedure for a haircut-only change: it touches nothing but
+the new vault and that one reference, and leaves every offer's enabled state and
+other references as they are. Until it executes, the sell burns its whole net
+input as before. `test_SafeGivesLivePropAmmSellsAHaircutVault` in the fork
+rehearsal runs this batch against the live Diamond and checks the paid-share burn
+on the live pair.
+
+Setup with the committed config proposes the same two calls, because the config
+defines a `haircut` vault and names it on the offer, but it is only an alternative
+and needs care. Setup reconciles every offer in the config to it, not just the
+Haircut vault: it disables an enabled offer whose config entry says
+`"enabled": false` (the committed `ethereum-mainnet-live.json` says so for all
+three offers), and it replaces any reference that differs from the config. Before
+running it, make the config match the live state (enabled flags, quoters, fee
+configs and vaults), and check every call it proposes, not only the two above.
+
+A Haircut vault is withdrawn only by an account with `DEFAULT_ADMIN_ROLE` (the
+admin Safe), to its configured destination, with `withdrawConfigurableVault` or
+`withdrawAllConfigurableVault(haircutVaultId, managedToken)`.
 
 The same cut adds `setFeeConfigTokenDecimals`. Existing fee configs read
 `tokenDecimals == 0` (unbound) and keep serving every offer that uses them, so no

@@ -191,18 +191,39 @@ library LibOnReOffer {
     }
 
     /// @dev With a destination vault the net managed input is kept there instead of burned, and
-    /// BUFFER settles where the burn would have settled it.
+    /// BUFFER settles where the burn would have settled it. Without one the input is burned, except
+    /// the share a Prop AMM haircut did not pay for, which its Haircut vault keeps. The burn is never
+    /// zero, since the quote pays out something, so BUFFER always settles in the burn.
     function _settleManagedToAsset(OfferConfig storage offer, address recipient, ExecutionAccounting memory accounting)
         private
     {
         bytes32 destinationVaultId = offer.destinationVaultId;
         if (destinationVaultId == bytes32(0)) {
-            IManagedToken(offer.tokenIn).burn(accounting.netInputAmount);
+            uint256 retainedAmount = _retainedHaircut(offer, accounting);
+            IManagedToken(offer.tokenIn).burn(accounting.netInputAmount - retainedAmount);
+            LibOnReVault._accrue(offer.haircutVaultId, offer.tokenIn, retainedAmount);
         } else {
             LibOnReBuffer._accrueForTransferFill(offer.tokenIn);
             LibOnReVault._accrue(destinationVaultId, offer.tokenIn, accounting.netInputAmount);
         }
         LibOnReVault._consumeLiquidity(offer.sourceVaultId, offer.tokenOut, recipient, accounting.amountOut);
+    }
+
+    /// @dev The net managed input a sell keeps for its Haircut vault: what is left after burning the
+    /// share it paid for, `ceil(net × paid / raw)`, where `raw` is the NAV output the Prop AMM haircut
+    /// (the greater of the curve and the cadence haircut) reduced, at the same price. Rounding up never
+    /// burns less than was paid for. Zero without a Haircut vault, which every offer but a Prop AMM
+    /// sell without a destination has, and when the payout equals the NAV output.
+    function _retainedHaircut(OfferConfig storage offer, ExecutionAccounting memory accounting)
+        private
+        view
+        returns (uint256)
+    {
+        if (offer.haircutVaultId == bytes32(0)) return 0;
+        uint256 netInputAmount = accounting.netInputAmount;
+        uint256 rawAmountOut = LibOnReQuoter._quoteByDirection(offer, netInputAmount, accounting.price);
+        if (accounting.amountOut >= rawAmountOut) return 0;
+        return netInputAmount - Math.mulDiv(netInputAmount, accounting.amountOut, rawAmountOut, Math.Rounding.Ceil);
     }
 
     function _calculateLiquidityRefill(OfferConfig storage offer, uint256 netInputAmount)

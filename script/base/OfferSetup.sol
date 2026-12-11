@@ -149,27 +149,35 @@ abstract contract OfferSetup is OfferConfiguration {
         }
         for (uint256 i; i < config.offers.length; ++i) {
             OfferDefinition memory definition = config.offers[i];
-            (address tokenIn, address tokenOut) = _tokens(definition);
-            MakeOfferConfigParams memory params = MakeOfferConfigParams({
-                tokenIn: tokenIn,
-                tokenOut: tokenOut,
-                instanceId: definition.instanceId,
-                access: definition.access,
-                execution: definition.execution,
-                quoterId: _ref(refs.quoters, definition.quoter),
-                feeConfigId: _ref(refs.fees, definition.feeConfig),
-                proceedsVaultId: _ref(refs.vaults, definition.proceedsVault),
-                sourceVaultId: _optionalRef(refs.vaults, definition.sourceVault),
-                destinationVaultId: _optionalRef(refs.vaults, definition.destinationVault),
-                pricerId: bytes32(0)
-            });
-            bytes32 offerId = _ensureOffer(params, definition.enabled);
+            bytes32 offerId = _ensureOffer(_offerParams(refs, definition), definition.enabled);
             _ensureWhitelist(offerId, definition.whitelist);
             console.log("Offer:", definition.name);
             console.log("Enabled:", definition.enabled);
             _log("Offer ID", offerId);
             _log("USD pricer ID", _ref(refs.pricers, definition.pricer));
         }
+    }
+
+    function _offerParams(References memory refs, OfferDefinition memory definition)
+        private
+        pure
+        returns (MakeOfferConfigParams memory)
+    {
+        (address tokenIn, address tokenOut) = _tokens(definition);
+        return MakeOfferConfigParams({
+            tokenIn: tokenIn,
+            tokenOut: tokenOut,
+            instanceId: definition.instanceId,
+            access: definition.access,
+            execution: definition.execution,
+            quoterId: _ref(refs.quoters, definition.quoter),
+            feeConfigId: _ref(refs.fees, definition.feeConfig),
+            proceedsVaultId: _ref(refs.vaults, definition.proceedsVault),
+            sourceVaultId: _optionalRef(refs.vaults, definition.sourceVault),
+            destinationVaultId: _optionalRef(refs.vaults, definition.destinationVault),
+            haircutVaultId: _optionalRef(refs.vaults, definition.haircutVault),
+            pricerId: bytes32(0)
+        });
     }
 
     function _resolve(Configuration memory c) internal pure returns (References memory r) {
@@ -271,7 +279,10 @@ abstract contract OfferSetup is OfferConfiguration {
         }
         for (uint256 i; i < config.offers.length; ++i) {
             OfferDefinition memory offer = config.offers[i];
-            if (_is(offer.proceedsVault, name) || _is(offer.sourceVault, name) || _is(offer.destinationVault, name)) {
+            if (
+                _is(offer.proceedsVault, name) || _is(offer.sourceVault, name) || _is(offer.destinationVault, name)
+                    || _is(offer.haircutVault, name)
+            ) {
                 return true;
             }
         }
@@ -363,7 +374,8 @@ abstract contract OfferSetup is OfferConfiguration {
                         params.feeConfigId,
                         params.proceedsVaultId,
                         params.sourceVaultId,
-                        params.destinationVaultId
+                        params.destinationVaultId,
+                        params.haircutVaultId
                     )
                 )
             );
@@ -401,7 +413,7 @@ abstract contract OfferSetup is OfferConfiguration {
     function _matches(OfferConfig memory offer, MakeOfferConfigParams memory params) private pure returns (bool) {
         return offer.quoterId == params.quoterId && offer.feeConfigId == params.feeConfigId
             && offer.proceedsVaultId == params.proceedsVaultId && offer.sourceVaultId == params.sourceVaultId
-            && offer.destinationVaultId == params.destinationVaultId;
+            && offer.destinationVaultId == params.destinationVaultId && offer.haircutVaultId == params.haircutVaultId;
     }
 
     function _allocate(uint256 count) private pure returns (NamedIds memory) {

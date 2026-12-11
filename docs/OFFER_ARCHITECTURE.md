@@ -54,7 +54,7 @@ flowchart TB
 
     subgraph Configuration["Reusable offer configuration"]
         FeeConfig["<b>FeeConfig</b><br/>instance ID<br/>basis points<br/>minimum input-token fee<br/>feeVaultId<br/>enabled<br/>tokenDecimals (0 = unbound)"]
-        OfferConfig["<b>OfferConfig</b><br/>ID = hash(tokenIn, tokenOut, instanceId)<br/>tokenIn and tokenOut<br/>access, execution and derived direction<br/>quoterId and feeConfigId<br/>proceedsVaultId<br/>optional sourceVaultId, destinationVaultId<br/>enabled"]
+        OfferConfig["<b>OfferConfig</b><br/>ID = hash(tokenIn, tokenOut, instanceId)<br/>tokenIn and tokenOut<br/>access, execution and derived direction<br/>quoterId and feeConfigId<br/>proceedsVaultId<br/>optional sourceVaultId, destinationVaultId<br/>haircutVaultId (Prop AMM sells without a destination)<br/>enabled"]
         Whitelist["<b>Offer whitelist</b><br/>Whitelisted offers only<br/>offerConfigId -> account -> listed"]
     end
 
@@ -63,6 +63,7 @@ flowchart TB
         FeeVault["<b>Fee vault</b><br/>ConfigurableVault kind = Fee<br/>per-token logical balance"]
         ProceedsVault["<b>Proceeds vault</b><br/>ConfigurableVault kind = Proceeds<br/>per-token logical balance"]
         LiquidityVault["<b>Liquidity vault</b><br/>ConfigurableVault kind = Liquidity<br/>refill target, refill share<br/>hard-wall target<br/>per-token logical balance"]
+        HaircutVault["<b>Haircut vault</b><br/>ConfigurableVault kind = Haircut<br/>retained Prop AMM haircut<br/>admin-only withdrawal"]
     end
 
     subgraph Runtime["Runtime execution"]
@@ -84,6 +85,7 @@ flowchart TB
     OfferConfig -->|"feeConfigId"| FeeConfig
     OfferConfig -->|"proceedsVaultId"| ProceedsVault
     OfferConfig -->|"sourceVaultId, destinationVaultId"| LiquidityVault
+    OfferConfig -->|"haircutVaultId"| HaircutVault
     FeeConfig -->|"feeVaultId"| FeeVault
     Whitelist -->|"offerConfigId"| OfferConfig
     Whitelist -.->|"caller must be listed"| TakeOffer
@@ -93,7 +95,7 @@ flowchart TB
     AppConfig -.->|"configures"| SettlementAccount
     SettlementAccount <-->|"permissionless input and output hop"| TakeOffer
     TokenConfig -->|"registered token"| ManagedToken
-    ManagedToken -.->|"mint output without a source, burn input without a destination"| TakeOffer
+    ManagedToken -.->|"mint output without a source, burn input (its paid share for a Prop AMM sell) without a destination"| TakeOffer
     Request -->|"execution = Worker; either direction"| OfferConfig
     Fulfill -->|"settles escrowed input"| Request
 
@@ -211,13 +213,14 @@ Each offer names up to two Liquidity vaults, as on Solana:
 Both must be `Liquidity` vaults. One vault may hold both roles, because balances
 are kept per token. Both are set at creation through `MakeOfferConfigParams`, and
 afterwards by the boss with
-`updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId)`,
-which replaces all five references under the creation rules, zero clearing a
-vault. It reverts with `NoChangeError` only when none of the five changes.
-`OfferConfigCreated` and `OfferConfigReferencesUpdated` carry both vaults, with
-`sourceVaultId` followed by `destinationVaultId` as their last two fields, and each
-successful update emits `OfferConfigReferencesUpdated` once. `getOfferConfig`
-returns the destination as its seventeenth word.
+`updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId, haircutVaultId)`,
+which replaces all six references under the creation rules, zero clearing a
+vault. It reverts with `NoChangeError` only when none of the six changes.
+`OfferConfigCreated` and `OfferConfigReferencesUpdated` carry the vaults, with
+`sourceVaultId`, `destinationVaultId` and `haircutVaultId` as their last three
+fields, and each successful update emits `OfferConfigReferencesUpdated` once.
+`getOfferConfig` returns the destination as its seventeenth word and the Haircut
+vault as its eighteenth.
 
 `sourceVaultId` occupies the slot of the former single `liquidityVaultId` and
 `destinationVaultId` is appended, so deployed offers keep their behaviour without
@@ -247,8 +250,60 @@ feeds the refill targets and the Prop AMM hard-wall targets.
 
 Prop AMM-quoted buys are still priced at NAV and do not need a destination; on
 Solana a Prop AMM buy needs one as its curve liquidity, which arrives here with
-the symmetric curve. The Solana Haircut vault has no equivalent yet: a Prop AMM
-sell without a destination burns its whole net input.
+the symmetric curve.
+
+## Haircut vault: burning only the paid share
+
+A Prop AMM sell pays less than the NAV value of its input: the curve and cadence
+haircut withholds part of it. Without a destination, such a sell burns only the
+share of its net managed input `N` that it paid for, and keeps the rest as
+protocol revenue in the offer's Haircut vault. With the NAV output `R` (before the
+haircut, at the trade's price) and the paid output `P`:
+
+```text
+burned   = ceil(N × P / R)
+retained = N − burned        -> haircutVaultId
+```
+
+Rounding up never burns less than was paid for. Example: 100 tokens at $1 with a
+50% haircut pay $50, burn 50 tokens and keep 50; 100e9 + 7 base units paid at
+the same rate burn 50e9 + 4 and keep 50e9 + 3. The input fee is charged first, in
+the managed token, into the Fee vault; the split applies to the net input. Nothing
+is retained when the payout equals the NAV output (`P == R`): a NAV sell, or a
+Prop AMM sell whose effective haircut, the greater of the curve and the cadence
+haircut, is zero. A zero curve haircut alone is not enough, since an active
+cadence wave can still withhold part of the output.
+
+`haircutVaultId` is set at creation through `MakeOfferConfigParams` and with
+`updateOfferConfigReferences`. Exactly the Prop AMM-quoted sells without a
+destination name one (`HaircutVaultRequiredError`), and it must be a vault of
+kind `Haircut`; every other offer names none (`UnexpectedHaircutVaultError`): a
+sell with a destination keeps its whole net input there, haircut included, and a
+NAV sell or any buy withholds nothing. Moving a sell between NAV and the Prop AMM,
+or adding or removing its destination, changes the Haircut vault in the same call.
+
+A `Haircut` vault has no refill target or Liquidity settings. Only an account
+with `DEFAULT_ADMIN_ROLE` withdraws it, to its configured destination. It is a
+logical balance like the others: the managed tokens sit in the Diamond and the
+vault credits the offer's input token. The retained amount is reported by the
+`ConfigurableVaultAccrued(haircutVaultId, tokenIn, retained, newBalance)` event of
+the same transaction; `OfferExecuted` keeps its fields and topic, and
+`previewExecution` its return value (`amountOut` is unchanged by the split).
+
+Retained tokens stay in supply, as on Solana: like the custody vaults' managed
+tokens, they count in circulating supply and TVL under the default policy, where
+the Diamond is not an excluded-supply address, and accrue BUFFER yield.
+The burn of the paid share runs the token's supply callback, so BUFFER accrues
+there exactly as for a sell that burns everything. The burn is never zero, since
+a quote that pays nothing reverts. Prop AMM pressure records the NAV output `R`,
+as before and as on Solana.
+
+`haircutVaultId` is appended to `OfferConfig`, so an offer stored before it reads
+zero. Such an offer keeps burning its whole net input after the upgrade, as it
+did before: execution never requires the vault, only creation and reference
+updates do. This differs from Solana, where every Prop AMM sell without a
+destination must have one. Deployed Prop AMM sells get a Haircut vault from the
+Safe after the cut; see `DEPLOYMENT.md`.
 
 ## Selecting a Pricer
 
@@ -359,8 +414,9 @@ return layout is different; `DEPLOYMENT.md` describes the switch.
 `OfferConfigCreated` and `OfferExecuted` carry the offer's `OfferAccess` as
 `access` (indexed in `OfferExecuted`), in the position that held the legacy
 `flow` and with the same `uint8` encoding, which leaves the `OfferExecuted` topic
-unchanged. `OfferConfigCreated` changed its topic for another reason: the custody
-split appended `destinationVaultId` (see `DEPLOYMENT.md`):
+unchanged. `OfferConfigCreated` changed its topic for other reasons: the custody
+split appended `destinationVaultId`, and the paid-share burn `haircutVaultId`
+(see `DEPLOYMENT.md`):
 
 | Stored modes | Emitted `access` |
 | --- | --- |
@@ -523,8 +579,10 @@ configured as an excluded-supply address.
 
 For `ManagedToAsset`, the Diamond pulls or has already escrowed the managed-token
 input, accounts the input fee, burns the net input (or, with a destination vault,
-accounts it there), debits the source vault, and transfers the asset output. Permissionless execution sends
-that output through the settlement account before it reaches the user.
+accounts it there; a Prop AMM sell with a Haircut vault burns only the paid share
+and accounts the rest there), debits the source vault, and transfers the asset
+output. Permissionless execution sends that output through the settlement account
+before it reaches the user.
 
 Every token transfer used by deposits, settlement, vault withdrawal, and
 request cancellation verifies both sides of the balance change. The sender

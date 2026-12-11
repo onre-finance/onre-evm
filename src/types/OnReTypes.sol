@@ -49,7 +49,11 @@ enum ConfigurableVaultKind {
     Fee,
     Proceeds,
     Liquidity,
-    BufferReserve
+    BufferReserve,
+    /// @dev Managed tokens a Prop AMM sell without a destination withheld as its haircut: kept as
+    /// protocol revenue instead of burned. Withdrawn by the admin only, never refilled. Appended,
+    /// so stored ordinals keep their meaning.
+    Haircut
 }
 
 struct InitializeParams {
@@ -189,6 +193,10 @@ struct OfferConfig {
     /// @dev Input-token custody, a Liquidity vault; zero when absent. A buy routes its refill
     /// share of the net input here, a sell the whole net managed input, which is then not burned.
     bytes32 destinationVaultId;
+    /// @dev Haircut vault receiving the managed input a Prop AMM sell without a destination did not
+    /// pay for, instead of burning it. Set exactly on those offers, zero on every other. An offer
+    /// stored before this field reads zero and burns its whole net input, as it always did.
+    bytes32 haircutVaultId;
 }
 
 struct MakeOfferConfigParams {
@@ -204,6 +212,8 @@ struct MakeOfferConfigParams {
     bytes32 sourceVaultId;
     /// @dev Zero when absent.
     bytes32 destinationVaultId;
+    /// @dev Required for a Prop AMM sell without a destination; zero for every other offer.
+    bytes32 haircutVaultId;
     /// @dev Zero selects the managed token's canonical USD Pricer.
     bytes32 pricerId;
 }

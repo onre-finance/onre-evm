@@ -90,6 +90,12 @@
       "instanceId": 0,
       "withdrawalDestination": "0x99CDC01fF619EB512F50161B296D0910a5b06738",
       "refillTargetBps": 0
+    },
+    "haircut": {
+      "kind": "haircut",
+      "instanceId": 0,
+      "withdrawalDestination": "0x99CDC01fF619EB512F50161B296D0910a5b06738",
+      "refillTargetBps": 0
     }
   },
   "feeConfigs": {
@@ -133,7 +139,8 @@
       "quoter": "usdc-prop-amm",
       "feeConfig": "permissionless-fee",
       "proceedsVault": "proceeds",
-      "liquidityVault": "liquidity"
+      "liquidityVault": "liquidity",
+      "haircutVault": "haircut"
     },
     "usdc-to-onyc-permissioned": {
       "managedToken": "0x3D6b4235A796563781ADf6505882e5d45867FE49",

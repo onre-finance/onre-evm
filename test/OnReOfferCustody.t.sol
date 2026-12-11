@@ -127,14 +127,14 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
 
         // Setting a destination stops the burn; clearing it brings it back.
         app.updateOfferConfigReferences(
-            offerId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId, custodyVault
+            offerId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId, custodyVault, bytes32(0)
         );
         assertEq(_sell(offerId, 100e9), 100e6);
         assertEq(managedToken.totalSupply(), supplyBefore - 100e9);
         assertEq(app.configurableVaultBalance(custodyVault, address(managedToken)), 100e9);
 
         app.updateOfferConfigReferences(
-            offerId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0)
+            offerId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0), bytes32(0)
         );
         assertEq(_sell(offerId, 100e9), 100e6);
         assertEq(managedToken.totalSupply(), supplyBefore - 200e9);
@@ -161,15 +161,33 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
 
         vm.expectRevert(_wrongKind(proceedsVaultId, ConfigurableVaultKind.Proceeds));
         app.updateOfferConfigReferences(
-            buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, proceedsVaultId, bytes32(0)
+            buyFromSourceId,
+            navPermissionlessQuoterId,
+            feeConfigId,
+            proceedsVaultId,
+            proceedsVaultId,
+            bytes32(0),
+            bytes32(0)
         );
         vm.expectRevert(_wrongKind(feeVaultId, ConfigurableVaultKind.Fee));
         app.updateOfferConfigReferences(
-            buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault, feeVaultId
+            buyFromSourceId,
+            navPermissionlessQuoterId,
+            feeConfigId,
+            proceedsVaultId,
+            custodyVault,
+            feeVaultId,
+            bytes32(0)
         );
         vm.expectRevert(abi.encodeWithSelector(ConfigurableVaultNotFoundError.selector, missingVault));
         app.updateOfferConfigReferences(
-            buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault, missingVault
+            buyFromSourceId,
+            navPermissionlessQuoterId,
+            feeConfigId,
+            proceedsVaultId,
+            custodyVault,
+            missingVault,
+            bytes32(0)
         );
 
         vm.expectRevert(abi.encodeWithSelector(OfferConfigNotFoundError.selector, buyId));
@@ -186,7 +204,7 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
 
         vm.expectRevert(abi.encodeWithSelector(LiquidityVaultRequiredError.selector, sellToDestinationId));
         app.updateOfferConfigReferences(
-            sellToDestinationId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), custodyVault
+            sellToDestinationId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), custodyVault, bytes32(0)
         );
     }
 
@@ -207,7 +225,8 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
             feeConfigId,
             proceedsVaultId,
             custodyVault,
-            liquidityVaultId
+            liquidityVaultId,
+            bytes32(0)
         );
         vm.expectEmit(address(app));
         emit OfferConfigModeSet(offerId, 31, OfferAccess.Permissionless, OfferExecution.Instant);
@@ -226,28 +245,58 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
         );
         vm.prank(admin);
         app.updateOfferConfigReferences(
-            buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault, liquidityVaultId
+            buyFromSourceId,
+            navPermissionlessQuoterId,
+            feeConfigId,
+            proceedsVaultId,
+            custodyVault,
+            liquidityVaultId,
+            bytes32(0)
         );
 
         bytes32 missingOffer = OnReIds._offerConfigId(address(usd), address(managedToken), 77);
         vm.expectRevert(abi.encodeWithSelector(OfferConfigNotFoundError.selector, missingOffer));
         app.updateOfferConfigReferences(
-            missingOffer, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault, liquidityVaultId
+            missingOffer,
+            navPermissionlessQuoterId,
+            feeConfigId,
+            proceedsVaultId,
+            custodyVault,
+            liquidityVaultId,
+            bytes32(0)
         );
 
         // Nothing changes: all six arguments match the stored offer.
         vm.expectRevert(NoChangeError.selector);
         app.updateOfferConfigReferences(
-            buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault, bytes32(0)
+            buyFromSourceId,
+            navPermissionlessQuoterId,
+            feeConfigId,
+            proceedsVaultId,
+            custodyVault,
+            bytes32(0),
+            bytes32(0)
         );
 
         // A destination-only change is a change; the event carries both vaults.
         vm.expectEmit(address(app));
         emit OfferConfigReferencesUpdated(
-            buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault, liquidityVaultId
+            buyFromSourceId,
+            navPermissionlessQuoterId,
+            feeConfigId,
+            proceedsVaultId,
+            custodyVault,
+            liquidityVaultId,
+            bytes32(0)
         );
         app.updateOfferConfigReferences(
-            buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault, liquidityVaultId
+            buyFromSourceId,
+            navPermissionlessQuoterId,
+            feeConfigId,
+            proceedsVaultId,
+            custodyVault,
+            liquidityVaultId,
+            bytes32(0)
         );
         OfferConfig memory offer = app.getOfferConfig(buyFromSourceId);
         assertEq(offer.sourceVaultId, custodyVault);
@@ -255,18 +304,27 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
 
         vm.expectRevert(NoChangeError.selector);
         app.updateOfferConfigReferences(
-            buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault, liquidityVaultId
+            buyFromSourceId,
+            navPermissionlessQuoterId,
+            feeConfigId,
+            proceedsVaultId,
+            custodyVault,
+            liquidityVaultId,
+            bytes32(0)
         );
 
         // Every successful update emits exactly one event.
         vm.recordLogs();
         app.updateOfferConfigReferences(
-            buyFromSourceId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId
+            buyFromSourceId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId, bytes32(0)
         );
         Vm.Log[] memory logs = vm.getRecordedLogs();
         assertEq(logs.length, 1);
         assertEq(logs[0].topics[0], OfferConfigReferencesUpdated.selector);
-        assertEq(logs[0].data, abi.encode(navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId));
+        assertEq(
+            logs[0].data,
+            abi.encode(navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId, bytes32(0))
+        );
         offer = app.getOfferConfig(buyFromSourceId);
         assertEq(offer.quoterId, navQuoterId);
         assertEq(offer.sourceVaultId, bytes32(0));
@@ -275,10 +333,10 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
         // Clearing the destination.
         vm.expectEmit(address(app));
         emit OfferConfigReferencesUpdated(
-            buyFromSourceId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), bytes32(0)
+            buyFromSourceId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), bytes32(0), bytes32(0)
         );
         app.updateOfferConfigReferences(
-            buyFromSourceId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), bytes32(0)
+            buyFromSourceId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), bytes32(0), bytes32(0)
         );
         assertEq(app.getOfferConfig(buyFromSourceId).destinationVaultId, bytes32(0));
     }
@@ -392,7 +450,13 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
 
         // The fix done with the cut, in one call: clear the source and keep the vault as the destination.
         app.updateOfferConfigReferences(
-            legacyBuyId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId
+            legacyBuyId,
+            navPermissionlessQuoterId,
+            feeConfigId,
+            proceedsVaultId,
+            bytes32(0),
+            liquidityVaultId,
+            bytes32(0)
         );
         vm.prank(user);
         assertEq(app.takeOffer(_takeOfferParams(legacyBuyId, 100e6)), 100e9);
@@ -557,6 +621,7 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
             proceedsVaultId: proceedsVaultId,
             sourceVaultId: bytes32(0),
             destinationVaultId: bytes32(0),
+            haircutVaultId: bytes32(0),
             pricerId: bytes32(0)
         });
     }

@@ -4,6 +4,7 @@ pragma solidity 0.8.35;
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {LibOnReStorage} from "../diamond/LibOnReStorage.sol";
 import {
+    HaircutVaultRequiredError,
     InvalidDecimalsError,
     InvalidOfferDirectionError,
     InvalidOfferPressureQuoterError,
@@ -18,6 +19,7 @@ import {
     OfferConfigNotMigratableError,
     OfferNotWhitelistedError,
     PricerDisabledError,
+    UnexpectedHaircutVaultError,
     UnsupportedOfferExecutionError,
     WhitelistEntryAlreadyExistsError,
     WhitelistEntryNotFoundError,
@@ -97,7 +99,8 @@ library LibOnReOfferConfig {
             params.feeConfigId,
             params.proceedsVaultId,
             params.sourceVaultId,
-            params.destinationVaultId
+            params.destinationVaultId,
+            params.haircutVaultId
         );
 
         emit OfferConfigCreated(
@@ -110,14 +113,16 @@ library LibOnReOfferConfig {
             params.feeConfigId,
             params.proceedsVaultId,
             params.sourceVaultId,
-            params.destinationVaultId
+            params.destinationVaultId,
+            params.haircutVaultId
         );
         emit OfferConfigModeSet(offerConfigId, params.instanceId, params.access, params.execution);
         if (params.pricerId != bytes32(0)) emit OfferPricerSet(offerConfigId, bytes32(0), params.pricerId);
     }
 
-    /// @notice Replaces the offer's components, both custody vaults included, with the creation rules.
-    /// @dev Reverts with `NoChangeError` only when none of the five references changes. Vault balances
+    /// @notice Replaces the offer's components, its custody and Haircut vaults included, with the
+    /// creation rules.
+    /// @dev Reverts with `NoChangeError` only when none of the six references changes. Vault balances
     /// stay with their vault when the offer moves to another one.
     function _updateOfferConfigReferences(
         bytes32 offerConfigId,
@@ -125,21 +130,30 @@ library LibOnReOfferConfig {
         bytes32 feeConfigId,
         bytes32 proceedsVaultId,
         bytes32 sourceVaultId,
-        bytes32 destinationVaultId
+        bytes32 destinationVaultId,
+        bytes32 haircutVaultId
     ) internal {
         LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
         OfferConfig storage offer = LibOnReValidation._requireOfferConfig(offerConfigId);
         if (
             offer.quoterId == quoterId && offer.feeConfigId == feeConfigId && offer.proceedsVaultId == proceedsVaultId
                 && offer.sourceVaultId == sourceVaultId && offer.destinationVaultId == destinationVaultId
+                && offer.haircutVaultId == haircutVaultId
         ) {
             revert NoChangeError();
         }
         _setOfferReferences(
-            offerConfigId, offer, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId
+            offerConfigId,
+            offer,
+            quoterId,
+            feeConfigId,
+            proceedsVaultId,
+            sourceVaultId,
+            destinationVaultId,
+            haircutVaultId
         );
         emit OfferConfigReferencesUpdated(
-            offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId
+            offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId, haircutVaultId
         );
     }
 
@@ -267,7 +281,8 @@ library LibOnReOfferConfig {
         bytes32 feeConfigId,
         bytes32 proceedsVaultId,
         bytes32 sourceVaultId,
-        bytes32 destinationVaultId
+        bytes32 destinationVaultId,
+        bytes32 haircutVaultId
     ) private {
         _validatePricer(offerConfigId, offer, offer.pricerId);
         Quoter storage quoter = LibOnReValidation._requireQuoter(quoterId);
@@ -282,12 +297,33 @@ library LibOnReOfferConfig {
         if (offer.direction == OfferDirection.ManagedToAsset && sourceVaultId == bytes32(0)) {
             revert LiquidityVaultRequiredError(offerConfigId);
         }
+        _validateHaircutVault(offerConfigId, offer, quoter, destinationVaultId, haircutVaultId);
 
         offer.quoterId = quoterId;
         offer.feeConfigId = feeConfigId;
         offer.proceedsVaultId = proceedsVaultId;
         offer.sourceVaultId = sourceVaultId;
         offer.destinationVaultId = destinationVaultId;
+        offer.haircutVaultId = haircutVaultId;
+    }
+
+    /// @dev Exactly the Prop AMM sells without a destination burn only the paid share of their net
+    /// input and keep the rest, so exactly they name a vault, of the Haircut kind, to keep it in.
+    function _validateHaircutVault(
+        bytes32 offerConfigId,
+        OfferConfig storage offer,
+        Quoter storage quoter,
+        bytes32 destinationVaultId,
+        bytes32 haircutVaultId
+    ) private view {
+        bool retainsHaircut = offer.direction == OfferDirection.ManagedToAsset && quoter.kind == QuoterKind.PropAmm
+            && destinationVaultId == bytes32(0);
+        if (!retainsHaircut) {
+            if (haircutVaultId != bytes32(0)) revert UnexpectedHaircutVaultError(offerConfigId);
+            return;
+        }
+        if (haircutVaultId == bytes32(0)) revert HaircutVaultRequiredError(offerConfigId);
+        LibOnReValidation._requireVaultKind(haircutVaultId, ConfigurableVaultKind.Haircut);
     }
 
     /// @dev A source or destination is optional, but when set it must be a Liquidity vault. One

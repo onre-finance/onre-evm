@@ -34,6 +34,7 @@ contract OnReOfferPressureLinkTest is OnReAppTestBase {
                 proceedsVaultId: proceedsVaultId,
                 sourceVaultId: liquidityVaultId,
                 destinationVaultId: bytes32(0),
+                haircutVaultId: haircutVaultId,
                 pricerId: bytes32(0)
             })
         );
@@ -124,7 +125,7 @@ contract OnReOfferPressureLinkTest is OnReAppTestBase {
         app.setOfferPressureQuoter(buyOfferId, swappedId);
         vm.expectRevert(pairError);
         app.updateOfferConfigReferences(
-            buyOfferId, swappedId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId
+            buyOfferId, swappedId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId, bytes32(0)
         );
     }
 
@@ -155,16 +156,16 @@ contract OnReOfferPressureLinkTest is OnReAppTestBase {
             abi.encodeWithSelector(InvalidOfferPressureQuoterError.selector, navSellOfferId, otherPropAmmId, propAmmId)
         );
         app.updateOfferConfigReferences(
-            navSellOfferId, otherPropAmmId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0)
+            navSellOfferId, otherPropAmmId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0), haircutVaultId
         );
 
         // The linked quoter itself, or any quoter once detached, is accepted.
         app.updateOfferConfigReferences(
-            navSellOfferId, propAmmId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0)
+            navSellOfferId, propAmmId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0), haircutVaultId
         );
         app.setOfferPressureQuoter(navSellOfferId, bytes32(0));
         app.updateOfferConfigReferences(
-            navSellOfferId, otherPropAmmId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0)
+            navSellOfferId, otherPropAmmId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0), haircutVaultId
         );
     }
 
@@ -253,7 +254,13 @@ contract OnReOfferPressureLinkTest is OnReAppTestBase {
     function test_LinkSurvivesASwitchBetweenNavQuoters() public {
         app.setOfferPressureQuoter(navSellOfferId, propAmmId);
         app.updateOfferConfigReferences(
-            navSellOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0)
+            navSellOfferId,
+            navPermissionlessQuoterId,
+            feeConfigId,
+            proceedsVaultId,
+            liquidityVaultId,
+            bytes32(0),
+            bytes32(0)
         );
         assertEq(app.getOfferConfig(navSellOfferId).quoterId, navPermissionlessQuoterId);
         assertEq(app.getOfferConfig(navSellOfferId).pressureQuoterId, propAmmId);
@@ -265,18 +272,18 @@ contract OnReOfferPressureLinkTest is OnReAppTestBase {
     function test_SwitchingAPropAmmOfferToNavKeepsOnlyAnExplicitLink() public {
         // Implicit link (field left at zero): recording stops once the offer leaves the Prop AMM.
         app.updateOfferConfigReferences(
-            propAmmSellOfferId, navQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0)
+            propAmmSellOfferId, navQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0), bytes32(0)
         );
         _sell(propAmmSellOfferId, 1_000_000_000);
         assertEq(app.getPropAmmState(propAmmId).currentSellTradeCount, 0);
 
         // Explicit link to its own quoter: it stays, and the offer keeps feeding that tracker at NAV.
         app.updateOfferConfigReferences(
-            propAmmSellOfferId, propAmmId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0)
+            propAmmSellOfferId, propAmmId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0), haircutVaultId
         );
         app.setOfferPressureQuoter(propAmmSellOfferId, propAmmId);
         app.updateOfferConfigReferences(
-            propAmmSellOfferId, navQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0)
+            propAmmSellOfferId, navQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0), bytes32(0)
         );
         assertEq(_sell(propAmmSellOfferId, 1_000_000_000), 1_000_000);
         assertEq(app.getPropAmmState(propAmmId).currentSellTradeCount, 1);

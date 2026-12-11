@@ -53,7 +53,8 @@ contract OnReWhitelistedOfferTest is OnReAppTestBase {
             feeConfigId,
             proceedsVaultId,
             bytes32(0),
-            liquidityVaultId
+            liquidityVaultId,
+            bytes32(0)
         );
         vm.expectEmit(address(app));
         emit OfferConfigModeSet(offerId, 11, OfferAccess.Whitelisted, OfferExecution.Instant);
@@ -445,6 +446,7 @@ contract OnReWhitelistedOfferTest is OnReAppTestBase {
                 proceedsVaultId: proceedsVaultId,
                 sourceVaultId: _isRegisteredManagedToken(tokenIn) ? liquidityVaultId : bytes32(0),
                 destinationVaultId: _isRegisteredManagedToken(tokenIn) ? bytes32(0) : liquidityVaultId,
+                haircutVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );

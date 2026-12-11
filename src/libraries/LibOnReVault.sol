@@ -137,10 +137,14 @@ library LibOnReVault {
         if (LibOnReStorage._appStorage().isKilled) revert KilledError();
         if (token == address(0)) revert ZeroAddressError();
         ConfigurableVault storage vault = LibOnReValidation._requireConfigurableVault(vaultId);
-        if (vault.kind == ConfigurableVaultKind.Liquidity || vault.kind == ConfigurableVaultKind.BufferReserve) {
+        ConfigurableVaultKind kind = vault.kind;
+        if (
+            kind == ConfigurableVaultKind.Liquidity || kind == ConfigurableVaultKind.BufferReserve
+                || kind == ConfigurableVaultKind.Haircut
+        ) {
             LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
-        } else if (vault.kind != ConfigurableVaultKind.Fee && vault.kind != ConfigurableVaultKind.Proceeds) {
-            revert UnsupportedConfigurableVaultKindError(uint8(vault.kind));
+        } else if (kind != ConfigurableVaultKind.Fee && kind != ConfigurableVaultKind.Proceeds) {
+            revert UnsupportedConfigurableVaultKindError(uint8(kind));
         }
         destination = vault.withdrawalDestination;
         if (destination == address(0)) {
@@ -206,7 +210,7 @@ library LibOnReVault {
         if (kind == ConfigurableVaultKind.Liquidity) return;
         if (
             kind == ConfigurableVaultKind.Fee || kind == ConfigurableVaultKind.Proceeds
-                || kind == ConfigurableVaultKind.BufferReserve
+                || kind == ConfigurableVaultKind.BufferReserve || kind == ConfigurableVaultKind.Haircut
         ) {
             if (refillTargetBps != 0) revert InvalidBasisPointsError();
             return;

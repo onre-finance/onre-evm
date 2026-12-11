@@ -2,21 +2,27 @@
 pragma solidity 0.8.35;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {IDiamondCut} from "../../src/diamond/contracts/interfaces/IDiamondCut.sol";
 import {IDiamondLoupe} from "../../src/diamond/contracts/interfaces/IDiamondLoupe.sol";
 import {IDiamondProxy} from "../../src/generated/IDiamondProxy.sol";
 import {LibDiamondHelper} from "../../src/generated/LibDiamondHelper.sol";
 import {IManagedToken} from "../../src/IManagedToken.sol";
 import {
+    ConfigurableVaultKind,
+    ExecutionAccounting,
     MakeOfferConfigParams,
     OfferAccess,
     OfferConfig,
     OfferDirection,
     OfferExecution,
+    QuoterKind,
     TakeOfferParams
 } from "../../src/types/OnReTypes.sol";
 import {OnReIds} from "../../src/libraries/OnReIds.sol";
+import {OnReMath} from "../../src/libraries/OnReMath.sol";
 
 /// @notice Rehearses the offer identity upgrade against the live Ethereum mainnet Diamond.
 /// @dev Runs only when ETH_MAINNET_RPC_URL is set:
@@ -68,6 +74,8 @@ contract OnReOfferUpgradeForkTest is Test {
         bytes32[5] referenceSlots;
         bool tradeSucceeded;
         bytes tradeResult;
+        // The managed token's total supply after the trade: a sell's burn shows here.
+        uint256 managedSupplyAfterTrade;
     }
 
     function setUp() public {
@@ -118,8 +126,8 @@ contract OnReOfferUpgradeForkTest is Test {
         // Instant offers work between the cut and the migration; only the stored instance ID is missing.
         _assertSame(beforeUpgrade, _observe(ids), "after cut");
         for (uint256 i; i < ids.length; ++i) {
-            // Same selector, new layout: the stored `OfferConfig`, seventeen static words.
-            assertEq(_offerConfigLength(ids[i]), 17 * 32, "post-cut getOfferConfig shape");
+            // Same selector, new layout: the stored `OfferConfig`, eighteen static words.
+            assertEq(_offerConfigLength(ids[i]), 18 * 32, "post-cut getOfferConfig shape");
             OfferConfig memory offer = app.getOfferConfig(ids[i]);
             assertEq(offer.instanceId, 0);
             assertEq(
@@ -169,14 +177,140 @@ contract OnReOfferUpgradeForkTest is Test {
         assertEq(app.marketStats(ONYC).nav, nav);
     }
 
-    /// @dev A live sell's liquidity vault reads as its source, and no live offer has a destination,
-    /// so buys keep minting and sells keep burning.
-    function _assertCustody(bytes32[] memory ids, Observation[] memory beforeUpgrade) private view {
+    /// @dev A live sell's liquidity vault reads as its source, and no live offer has a destination
+    /// or a Haircut vault, so buys keep minting and sells keep burning their whole net input, a
+    /// Prop AMM sell included, until the Safe gives it a Haircut vault. The supply after each
+    /// trade, compared across the cut, shows the burn did not change.
+    function _assertCustody(bytes32[] memory ids, Observation[] memory beforeUpgrade) private {
         for (uint256 i; i < ids.length; ++i) {
             OfferConfig memory offer = app.getOfferConfig(ids[i]);
             assertEq(offer.sourceVaultId, beforeUpgrade[i].offerView.liquidityVaultId, "source vault changed");
             assertEq(offer.destinationVaultId, bytes32(0), "live offer has a destination vault");
             assertEq(uint256(vm.load(DIAMOND, bytes32(_offerSlot(ids[i]) + 8))), 0, "destination slot not empty");
+            assertEq(offer.haircutVaultId, bytes32(0), "live offer has a Haircut vault");
+            assertEq(uint256(vm.load(DIAMOND, bytes32(_offerSlot(ids[i]) + 9))), 0, "haircut slot not empty");
+            if (_isPropAmmSellWithoutDestination(offer)) {
+                // Visible with -vv: the offers that need a Haircut vault set by the Safe after the cut.
+                emit log_named_bytes32("live Prop AMM sell without a Haircut vault", ids[i]);
+            }
+        }
+    }
+
+    function _isPropAmmSellWithoutDestination(OfferConfig memory offer) private view returns (bool) {
+        return offer.direction == OfferDirection.ManagedToAsset && offer.destinationVaultId == bytes32(0)
+            && app.getQuoter(offer.quoterId).kind == QuoterKind.PropAmm;
+    }
+
+    /// @dev The Safe step DEPLOYMENT.md describes: after the cut, each live Prop AMM sell without a
+    /// destination gets a Haircut vault with one `updateOfferConfigReferences`. From then on a sell
+    /// burns only the share it paid for, and the Haircut vault keeps the rest.
+    function test_SafeGivesLivePropAmmSellsAHaircutVault() public {
+        if (!forked) {
+            vm.skip(true);
+            return;
+        }
+        _upgrade();
+        bytes32[] memory ids = _liveOffers();
+        vm.startPrank(SAFE);
+        bytes32 haircutVaultId = app.createConfigurableVault(ConfigurableVaultKind.Haircut, 0, SAFE, 0);
+        uint256 updated;
+        for (uint256 i; i < ids.length; ++i) {
+            OfferConfig memory offer = app.getOfferConfig(ids[i]);
+            if (!_isPropAmmSellWithoutDestination(offer)) continue;
+            app.updateOfferConfigReferences(
+                ids[i],
+                offer.quoterId,
+                offer.feeConfigId,
+                offer.proceedsVaultId,
+                offer.sourceVaultId,
+                bytes32(0),
+                haircutVaultId
+            );
+            if (!offer.enabled) app.setOfferConfigEnabled(ids[i], true);
+            ++updated;
+        }
+        vm.stopPrank();
+        assertGt(updated, 0, "no live Prop AMM sell");
+
+        for (uint256 i; i < ids.length; ++i) {
+            OfferConfig memory offer = app.getOfferConfig(ids[i]);
+            if (offer.haircutVaultId == bytes32(0)) continue;
+            _assertPaidShareBurn(ids[i], offer, _withheldTradeAmount(ids[i], offer));
+        }
+    }
+
+    /// @dev Executes one sale that the live curve and cadence haircut reduce, and checks that it burns
+    /// exactly the paid share and that the Haircut vault receives the rest. Funds before previewing,
+    /// since minting the input moves the TVL a hard-wall target reads.
+    function _assertPaidShareBurn(bytes32 id, OfferConfig memory offer, uint256 amount) private {
+        uint256 snapshot = vm.snapshotState();
+        _fund(offer.tokenIn, offer.tokenOut, amount);
+        ExecutionAccounting memory preview = app.previewExecution(id, amount);
+        uint256 rawAmountOut = _navOutput(offer, preview);
+        uint256 vaultBefore = app.configurableVaultBalance(offer.haircutVaultId, offer.tokenIn);
+        uint256 supplyBefore = IERC20(offer.tokenIn).totalSupply();
+        TakeOfferParams memory params;
+        params.offerConfigId = id;
+        params.grossInputAmount = amount;
+        params.deadline = uint64(block.timestamp + 1 hours);
+        vm.recordLogs();
+        vm.prank(trader);
+        assertEq(app.takeOffer(params), preview.amountOut, "preview and execution differ");
+        uint256 burned = _burnedByDiamond(offer.tokenIn, vm.getRecordedLogs());
+        uint256 retained = app.configurableVaultBalance(offer.haircutVaultId, offer.tokenIn) - vaultBefore;
+        // Visible with -vv: the paid-share burn on the live pair.
+        emit log_named_bytes32("offer", id);
+        emit log_named_uint("  gross input", amount);
+        emit log_named_uint("  NAV output", rawAmountOut);
+        emit log_named_uint("  paid output", preview.amountOut);
+        emit log_named_uint("  burned", burned);
+        emit log_named_uint("  retained in the Haircut vault", retained);
+        assertGt(retained, 0, "the sale retained nothing");
+        assertEq(
+            burned,
+            Math.mulDiv(preview.netInputAmount, preview.amountOut, rawAmountOut, Math.Rounding.Ceil),
+            "burn is not the paid share"
+        );
+        assertEq(burned + retained, preview.netInputAmount, "net input not split into burn and haircut");
+        assertEq(supplyBefore - IERC20(offer.tokenIn).totalSupply(), burned, "supply drop is not the burn");
+        vm.revertToState(snapshot);
+    }
+
+    /// @dev The smallest of a range of sale sizes the live Prop AMM pays less than the NAV output
+    /// for. Fails rather than passing without a haircut: a sale the haircut does not reduce burns
+    /// everything and retains nothing, which would satisfy the split checks vacuously.
+    function _withheldTradeAmount(bytes32 id, OfferConfig memory offer) private returns (uint256) {
+        for (uint256 tokens = 1_000; tokens <= 100_000_000; tokens *= 10) {
+            uint256 amount = tokens * 10 ** offer.tokenInDecimals;
+            uint256 snapshot = vm.snapshotState();
+            _fund(offer.tokenIn, offer.tokenOut, amount);
+            (bool ok, bytes memory data) =
+                DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.previewExecution, (id, amount)));
+            vm.revertToState(snapshot);
+            // A larger sale only fails the same way, typically on the source vault's liquidity.
+            if (!ok) break;
+            ExecutionAccounting memory preview = abi.decode(data, (ExecutionAccounting));
+            if (preview.amountOut < _navOutput(offer, preview)) return amount;
+        }
+        revert(
+            "no live Prop AMM sale size is reduced by a haircut: set a curve or cadence haircut to rehearse the paid-share burn"
+        );
+    }
+
+    /// @dev The NAV output before the haircut, at the preview's price: what a NAV sell pays.
+    function _navOutput(OfferConfig memory offer, ExecutionAccounting memory preview) private pure returns (uint256) {
+        return OnReMath._calculateRedemptionAssetOutAmount(
+            preview.netInputAmount, preview.price, offer.tokenInDecimals, offer.tokenOutDecimals
+        );
+    }
+
+    /// @dev The trade's burn: the token's `Transfer` from the Diamond to the zero address.
+    function _burnedByDiamond(address token, Vm.Log[] memory logs) private pure returns (uint256 burned) {
+        bytes32 transferTopic = keccak256("Transfer(address,address,uint256)");
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != token || logs[i].topics.length != 3 || logs[i].topics[0] != transferTopic) continue;
+            if (logs[i].topics[1] != bytes32(uint256(uint160(DIAMOND))) || logs[i].topics[2] != bytes32(0)) continue;
+            burned += abi.decode(logs[i].data, (uint256));
         }
     }
 
@@ -211,6 +345,7 @@ contract OnReOfferUpgradeForkTest is Test {
                 proceedsVaultId: live.proceedsVaultId,
                 sourceVaultId: live.sourceVaultId,
                 destinationVaultId: live.destinationVaultId,
+                haircutVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );
@@ -241,6 +376,7 @@ contract OnReOfferUpgradeForkTest is Test {
                 proceedsVaultId: live.proceedsVaultId,
                 sourceVaultId: live.sourceVaultId,
                 destinationVaultId: live.destinationVaultId,
+                haircutVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );
@@ -320,14 +456,15 @@ contract OnReOfferUpgradeForkTest is Test {
             LegacyOfferConfigView memory offer = _offerView(ids[i]);
             observation.offerView = offer;
             uint256 amount = 1_000 * 10 ** offer.tokenInDecimals;
-            (, observation.preview) =
-                DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.previewExecution, (ids[i], amount)));
             for (uint256 slot = 1; slot <= 5; ++slot) {
                 observation.referenceSlots[slot - 1] = vm.load(DIAMOND, bytes32(_offerSlot(ids[i]) + slot));
             }
-            // Execute a real trade and roll it back, so each observation starts from the same state.
+            // Preview and execute a real trade and roll it back, so each observation starts from the
+            // same state. Fund first: minting the input moves the TVL a hard-wall target reads.
             uint256 snapshot = vm.snapshotState();
             _fund(offer.tokenIn, offer.tokenOut, amount);
+            (, observation.preview) =
+                DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.previewExecution, (ids[i], amount)));
             TakeOfferParams memory params;
             params.offerConfigId = ids[i];
             params.grossInputAmount = amount;
@@ -335,6 +472,7 @@ contract OnReOfferUpgradeForkTest is Test {
             vm.prank(trader);
             (observation.tradeSucceeded, observation.tradeResult) =
                 DIAMOND.call(abi.encodeCall(IDiamondProxy.takeOffer, (params)));
+            observation.managedSupplyAfterTrade = IERC20(ONYC).totalSupply();
             vm.revertToState(snapshot);
         }
     }
@@ -352,7 +490,7 @@ contract OnReOfferUpgradeForkTest is Test {
         (bool ok, bytes memory data) = DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.getOfferConfig, (id)));
         assertTrue(ok, "getOfferConfig reverted");
         if (data.length == 12 * 32) return abi.decode(data, (LegacyOfferConfigView));
-        assertEq(data.length, 17 * 32, "unknown getOfferConfig shape");
+        assertEq(data.length, 18 * 32, "unknown getOfferConfig shape");
         OfferConfig memory stored = abi.decode(data, (OfferConfig));
         offer = LegacyOfferConfigView({
             tokenIn: stored.tokenIn,
@@ -401,6 +539,11 @@ contract OnReOfferUpgradeForkTest is Test {
                 actual[i].tradeSucceeded, expected[i].tradeSucceeded, string.concat("takeOffer outcome changed ", stage)
             );
             assertEq(actual[i].tradeResult, expected[i].tradeResult, string.concat("takeOffer result changed ", stage));
+            assertEq(
+                actual[i].managedSupplyAfterTrade,
+                expected[i].managedSupplyAfterTrade,
+                string.concat("managed supply after takeOffer changed ", stage)
+            );
             for (uint256 slot; slot < 5; ++slot) {
                 assertEq(
                     actual[i].referenceSlots[slot],

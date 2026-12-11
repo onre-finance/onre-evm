@@ -74,6 +74,10 @@ error FulfillmentRequestAlreadyExistsError(bytes32 fulfillmentRequestId);
 error FulfillmentRequestNotFoundError(bytes32 fulfillmentRequestId);
 error FulfillmentAmountExceedsRemainingError(bytes32 fulfillmentRequestId, uint256 amount, uint256 remaining);
 error LiquidityVaultRequiredError(bytes32 offerConfigId);
+/// @dev A Prop AMM sell without a destination keeps its haircut in a Haircut vault, so it must name one.
+error HaircutVaultRequiredError(bytes32 offerConfigId);
+/// @dev Only a Prop AMM sell without a destination retains a haircut; every other offer names no Haircut vault.
+error UnexpectedHaircutVaultError(bytes32 offerConfigId);
 error InsufficientLiquidityError(bytes32 vaultId, address token, uint256 availableAmount, uint256 requiredAmount);
 error ZeroBalanceError();
 error InsufficientBalanceError(uint256 availableAmount, uint256 requestedAmount);

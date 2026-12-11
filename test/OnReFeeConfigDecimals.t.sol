@@ -119,6 +119,7 @@ contract OnReFeeConfigDecimalsTest is OnReAppTestBase {
             proceedsVaultId: proceedsVaultId,
             sourceVaultId: bytes32(0),
             destinationVaultId: liquidityVaultId,
+            haircutVaultId: bytes32(0),
             pricerId: bytes32(0)
         });
         vm.expectRevert(abi.encodeWithSelector(FeeConfigTokenDecimalsMismatchError.selector, freshFeeConfigId, 9, 6));
@@ -141,11 +142,12 @@ contract OnReFeeConfigDecimalsTest is OnReAppTestBase {
             freshFeeConfigId,
             proceedsVaultId,
             bytes32(0),
-            liquidityVaultId
+            liquidityVaultId,
+            bytes32(0)
         );
 
         app.updateOfferConfigReferences(
-            workerOfferId, navQuoterId, freshFeeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0)
+            workerOfferId, navQuoterId, freshFeeConfigId, proceedsVaultId, liquidityVaultId, bytes32(0), bytes32(0)
         );
         assertEq(app.getOfferConfig(workerOfferId).feeConfigId, freshFeeConfigId);
     }
@@ -214,7 +216,8 @@ contract OnReFeeConfigDecimalsTest is OnReAppTestBase {
             usdFeeConfigId,
             proceedsVaultId,
             bytes32(0),
-            liquidityVaultId
+            liquidityVaultId,
+            bytes32(0)
         );
         vm.prank(user);
         assertEq(app.takeOffer(_takeOfferParams(permissionlessOfferId, 100e6)), 99e9);
@@ -272,7 +275,8 @@ contract OnReFeeConfigDecimalsTest is OnReAppTestBase {
             floorFeeConfigId,
             proceedsVaultId,
             bytes32(0),
-            liquidityVaultId
+            liquidityVaultId,
+            bytes32(0)
         );
         uint256 snapshot = vm.snapshotState();
         (ExecutionAccounting memory unboundPreview, uint256 unboundOut, uint256 unboundFees) = _takeAndRecord(100e6);
@@ -314,6 +318,7 @@ contract OnReFeeConfigDecimalsTest is OnReAppTestBase {
                 proceedsVaultId: proceedsVaultId,
                 sourceVaultId: bytes32(0),
                 destinationVaultId: liquidityVaultId,
+                haircutVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );

@@ -234,12 +234,11 @@ buy without a destination. `previewExecution` of such a buy reverts with
 `InsufficientLiquidityError` when the source cannot pay the quote; the debit
 checks again at settlement.
 
-BUFFER accrues only when the supply changes. A buy paid from its source vault and
-a sell kept in its destination vault move managed tokens without minting or
-burning them, so they do not accrue the BUFFER and leave its baseline as it is.
-The BUFFER accrues at the next mint, burn or `settleBuffer`, over the whole time
-elapsed since the last accrual, so no accrual is lost, only deferred. This is a
-deliberate difference from Solana, which accrues on every trade.
+A fill that only moves managed tokens (a buy paid from inventory, a sell kept in
+its destination) settles BUFFER at the point the mint or burn would have, as
+Solana accrues on every trade. It accrues the same amount as a minting or burning
+fill over the same time, and does nothing while the Diamond is not the token's
+Buffer controller.
 
 Managed tokens held in a source or destination vault sit in the Diamond and count
 as circulating supply and TVL under the default policy: the Diamond cannot be an

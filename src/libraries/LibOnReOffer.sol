@@ -27,6 +27,7 @@ import {
     TakeOfferParams
 } from "../types/OnReTypes.sol";
 import {LibOnReApproval} from "./LibOnReApproval.sol";
+import {LibOnReBuffer} from "./LibOnReBuffer.sol";
 import {LibOnReFeeConfig} from "./LibOnReFeeConfig.sol";
 import {LibOnReMarketStats} from "./LibOnReMarketStats.sol";
 import {LibOnReQuoter} from "./LibOnReQuoter.sol";
@@ -171,10 +172,8 @@ library LibOnReOffer {
     }
 
     /// @dev The refill share goes to the destination vault and the rest to proceeds. The output is
-    /// paid from the source vault's managed inventory when one is set, never minted as a fallback.
-    /// That payment does not change the supply, so it does not accrue the BUFFER; the BUFFER accrues
-    /// at the next mint, burn or `settleBuffer`, over the whole elapsed time. Solana accrues on every
-    /// trade; this difference is deliberate.
+    /// paid from the source vault's managed inventory when one is set, never minted as a fallback;
+    /// BUFFER then settles where the mint would have settled it.
     function _settleAssetToManaged(OfferConfig storage offer, address recipient, ExecutionAccounting memory accounting)
         private
     {
@@ -186,14 +185,13 @@ library LibOnReOffer {
         if (sourceVaultId == bytes32(0)) {
             IManagedToken(offer.tokenOut).mint(recipient, accounting.amountOut);
         } else {
+            LibOnReBuffer._accrueForTransferFill(offer.tokenOut);
             LibOnReVault._consumeLiquidity(sourceVaultId, offer.tokenOut, recipient, accounting.amountOut);
         }
     }
 
-    /// @dev With a destination vault the net managed input is kept there instead of burned. Keeping
-    /// it does not change the supply, so it does not accrue the BUFFER; the BUFFER accrues at the
-    /// next mint, burn or `settleBuffer`, over the whole elapsed time. Solana accrues on every trade;
-    /// this difference is deliberate.
+    /// @dev With a destination vault the net managed input is kept there instead of burned, and
+    /// BUFFER settles where the burn would have settled it.
     function _settleManagedToAsset(OfferConfig storage offer, address recipient, ExecutionAccounting memory accounting)
         private
     {
@@ -201,6 +199,7 @@ library LibOnReOffer {
         if (destinationVaultId == bytes32(0)) {
             IManagedToken(offer.tokenIn).burn(accounting.netInputAmount);
         } else {
+            LibOnReBuffer._accrueForTransferFill(offer.tokenIn);
             LibOnReVault._accrue(destinationVaultId, offer.tokenIn, accounting.netInputAmount);
         }
         LibOnReVault._consumeLiquidity(offer.sourceVaultId, offer.tokenOut, recipient, accounting.amountOut);

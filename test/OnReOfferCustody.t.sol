@@ -443,14 +443,57 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
         assertEq(managedToken.balanceOf(user), 100e9);
     }
 
-    /// @dev BUFFER accrues only when the supply changes: fills that only move managed tokens defer
-    /// it to the next mint, burn or `settleBuffer`, unlike Solana, which accrues on every trade.
-    function test_TransferOnlyFillsDoNotAccrueBuffer() public {
+    /// @dev A fill that only moves managed tokens settles BUFFER as a mint or burn would have: the
+    /// same accrual over the same time, with the baseline still equal to the supply.
+    function test_InventoryBuyAccruesBufferLikeAMintingBuy() public {
         _stockManaged(custodyVault, 500e9);
+        _activateBuffer();
+        vm.warp(block.timestamp + 30 days);
+
+        uint256 snapshot = vm.snapshotState();
+        uint256 supplyBefore = managedToken.totalSupply();
+        _buy(permissionlessOfferId, 100e6);
+        uint256 mintingAccrual = _bufferMinted();
+        assertEq(managedToken.totalSupply(), supplyBefore + mintingAccrual + 100e9);
+        vm.revertToState(snapshot);
+
+        _buy(buyFromSourceId, 100e6);
+        uint256 inventoryAccrual = _bufferMinted();
+        assertGt(inventoryAccrual, 0);
+        assertEq(inventoryAccrual, mintingAccrual);
+        assertEq(managedToken.totalSupply(), supplyBefore + inventoryAccrual);
+        _assertBufferBaseline();
+    }
+
+    function test_RetainedInputSellAccruesBufferLikeABurningSell() public {
+        bytes32 burningSellId = _custodyOffer(
+            address(managedToken), address(usd), 22, OfferExecution.Instant, liquidityVaultId, bytes32(0)
+        );
         _depositLiquidity(1_000e6);
         managedToken.mint(user, 100e9);
         _activateBuffer();
-        BufferState memory baseline = app.getBufferState(address(managedToken));
+        vm.warp(block.timestamp + 30 days);
+
+        uint256 snapshot = vm.snapshotState();
+        uint256 supplyBefore = managedToken.totalSupply();
+        _sell(burningSellId, 100e9);
+        uint256 burningAccrual = _bufferMinted();
+        assertEq(managedToken.totalSupply(), supplyBefore + burningAccrual - 100e9);
+        vm.revertToState(snapshot);
+
+        _sell(sellToDestinationId, 100e9);
+        uint256 retainedAccrual = _bufferMinted();
+        assertGt(retainedAccrual, 0);
+        assertEq(retainedAccrual, burningAccrual);
+        assertEq(managedToken.totalSupply(), supplyBefore + retainedAccrual);
+        assertEq(app.configurableVaultBalance(custodyVault, address(managedToken)), 100e9);
+        _assertBufferBaseline();
+    }
+
+    function test_TransferOnlyFillsAccrueNothingWithoutABuffer() public {
+        _stockManaged(custodyVault, 500e9);
+        _depositLiquidity(1_000e6);
+        managedToken.mint(user, 100e9);
         vm.warp(block.timestamp + 30 days);
         uint256 supplyBefore = managedToken.totalSupply();
 
@@ -462,17 +505,6 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
             assertTrue(logs[i].topics[0] != BufferAccrued.selector);
         }
         assertEq(managedToken.totalSupply(), supplyBefore);
-        BufferState memory state = app.getBufferState(address(managedToken));
-        assertEq(state.previousSupply, baseline.previousSupply);
-        assertEq(state.lastAccrualTimestamp, baseline.lastAccrualTimestamp);
-        assertEq(_bufferMinted(), 0);
-
-        // The next mint accrues over the whole elapsed time; the baseline still matches the supply.
-        assertEq(_buy(permissionlessOfferId, 100e6), 100e9);
-        assertGt(_bufferMinted(), 0);
-        state = app.getBufferState(address(managedToken));
-        assertEq(state.lastAccrualTimestamp, block.timestamp);
-        assertEq(state.previousSupply, managedToken.totalSupply());
     }
 
     /// @dev The order of `OnReBufferTest`: the baseline is seeded when the gross APR is set.
@@ -487,6 +519,12 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
         return app.configurableVaultBalance(state.reserveVaultId, address(managedToken))
             + app.configurableVaultBalance(state.managementFeeVaultId, address(managedToken))
             + app.configurableVaultBalance(state.performanceFeeVaultId, address(managedToken));
+    }
+
+    function _assertBufferBaseline() private view {
+        BufferState memory state = app.getBufferState(address(managedToken));
+        assertEq(state.previousSupply, managedToken.totalSupply());
+        assertEq(state.lastAccrualTimestamp, block.timestamp);
     }
 
     function _custodyOffer(

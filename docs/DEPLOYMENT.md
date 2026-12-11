@@ -53,8 +53,9 @@ configuration references; contract IDs are still derived by `OnReIds`.
   `permissioned` is instance 0, `permissionless` instance 1, and `worker` instance 2,
   with `worker` being permissionless. `sourceVault` and `destinationVault` name the
   offer's output and input custody, liquidity-kind vaults, `"none"` when absent; one
-  of them may be omitted and then reads `"none"`. Sells require a source. Setup sets
-  the destination with `setOfferDestinationVault` when an existing offer's differs.
+  of them may be omitted and then reads `"none"`. Sells require a source. When an
+  existing offer's references or either vault differ, setup sends one
+  `updateOfferConfigReferences` with all of them.
   The older `liquidityVault` key is still accepted on its own with its old meaning:
   a sell's source, or a buy's destination. Giving it with either new key is an error.
   See "Source and destination custody" in `OFFER_ARCHITECTURE.md`.
@@ -213,18 +214,19 @@ liquidity vault for refills would instead pay its output from that vault's
 managed-token inventory and, with none, revert every trade. Therefore:
 
 - Before the cut, read every deployed buy offer on chain and check that its
-  liquidity vault is zero. For any that is not, add two calls to the cut's Safe
-  batch, after `diamondCut`: `updateOfferConfigReferences` with its current
-  references and a zero last argument, which clears the source, then
-  `setOfferDestinationVault(offerConfigId, oldVault)`. Ethereum mainnet has no such
-  offer; the fork rehearsal asserts it.
-- Discard and rebuild any Safe transaction prepared before the cut that calls
-  `updateOfferConfigReferences` (selector `0x937e47d8`, unchanged) on a buy offer
-  with a nonzero last argument: that argument now sets the source vault. Rebuild
-  prepared `makeOfferConfig` calls too: the parameter struct gained
-  `destinationVaultId`, so the selector of this version is `0xae7cfefa`, where the
-  version before custody had `0x1dc58eb8`. The new setter is
-  `setOfferDestinationVault` (`0x31768c6a`).
+  liquidity vault is zero. For any that is not, add one call to the cut's Safe
+  batch, after `diamondCut`:
+  `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, 0, oldVault)`
+  with its current quoter, fee config and proceeds vault. It clears the source and
+  makes the old vault the destination. Ethereum mainnet has no such offer; the fork
+  rehearsal asserts it.
+- Discard and rebuild every Safe transaction prepared before the cut that calls
+  `updateOfferConfigReferences` or `makeOfferConfig`. Both selectors change, and a
+  call with an old selector finds no facet and reverts:
+  `updateOfferConfigReferences` takes both custody vaults as its last two
+  arguments, source then destination, so its selector goes from `0x937e47d8` to
+  `0xcf205f63`. The `makeOfferConfig` parameter struct gained
+  `destinationVaultId`, so its selector goes from `0x1dc58eb8` to `0xae7cfefa`.
 
 `test/fork/OnReOfferUpgradeFork.t.sol` rehearses both steps against the live
 mainnet Diamond when `ETH_MAINNET_RPC_URL` is set, and checks that the live offers

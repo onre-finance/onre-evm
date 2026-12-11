@@ -477,16 +477,31 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
             setupScript.transactionData(2),
             abi.encodeCall(IDiamondProxy.setOfferConfigEnabled, (_offer(address(usdg)), false))
         );
-        assertEq(bytes4(setupScript.transactionData(3)), IDiamondProxy.setOfferDestinationVault.selector);
+        // A destination-only change is one full reference update.
+        OfferConfig memory usdgOffer = app.getOfferConfig(_offer(address(usdg)));
+        assertEq(
+            setupScript.transactionData(3),
+            abi.encodeCall(
+                IDiamondProxy.updateOfferConfigReferences,
+                (
+                    _offer(address(usdg)),
+                    usdgOffer.quoterId,
+                    usdgOffer.feeConfigId,
+                    usdgOffer.proceedsVaultId,
+                    bytes32(0),
+                    OnReIds._configurableVaultId(ConfigurableVaultKind.Liquidity, 0)
+                )
+            )
+        );
+        assertEq(setupScript.transactionCount(), 4);
         assertFalse(app.getOfferConfig(_offer(address(usdg))).enabled);
         // Further reference updates work without temporarily re-enabling the disabled offer.
         config.offers[1].destinationVault = "none";
         config.offers[1].sourceVault = "liquidity";
         setupScript.configure(environment, config);
         setupScript.run();
-        assertEq(setupScript.transactionCount(), 2);
+        assertEq(setupScript.transactionCount(), 1);
         assertEq(bytes4(setupScript.transactionData(0)), IDiamondProxy.updateOfferConfigReferences.selector);
-        assertEq(bytes4(setupScript.transactionData(1)), IDiamondProxy.setOfferDestinationVault.selector);
         assertFalse(app.getOfferConfig(_offer(address(usdg))).enabled);
         assertEq(app.getOfferConfig(_offer(address(usdg))).destinationVaultId, bytes32(0));
         assertEq(
@@ -509,8 +524,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         bytes32 vault = app.createConfigurableVault(ConfigurableVaultKind.Liquidity, 0, address(this), 1000);
         bytes32 offerId = _offer(address(usdc));
         OfferConfig memory offer = app.getOfferConfig(offerId);
-        app.updateOfferConfigReferences(offerId, offer.quoterId, offer.feeConfigId, offer.proceedsVaultId, vault);
-        app.setOfferDestinationVault(offerId, vault);
+        app.updateOfferConfigReferences(offerId, offer.quoterId, offer.feeConfigId, offer.proceedsVaultId, vault, vault);
         setupScript.run();
         assertEq(app.getOfferConfig(offerId).sourceVaultId, bytes32(0));
         assertEq(app.getOfferConfig(offerId).destinationVaultId, bytes32(0));
@@ -1228,8 +1242,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         setupScript.configure(environment, config);
         setupScript.run();
         for (uint256 i; i < setupScript.transactionCount(); ++i) {
-            // Creation sets the destination; no separate call is needed.
-            assertTrue(bytes4(setupScript.transactionData(i)) != IDiamondProxy.setOfferDestinationVault.selector);
+            // Creation sets the destination; no reference update follows.
+            assertTrue(bytes4(setupScript.transactionData(i)) != IDiamondProxy.updateOfferConfigReferences.selector);
         }
         OfferConfig memory offer = app.getOfferConfig(_offer(address(usdg)));
         assertEq(offer.sourceVaultId, bytes32(0));

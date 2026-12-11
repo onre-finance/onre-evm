@@ -352,19 +352,20 @@ abstract contract OfferSetup is OfferConfiguration {
         // Creation defaults to enabled. Execute creation + disabling in one atomic Safe batch.
         // Disable existing offers before changing references; enable only after references match.
         if (!enabled && stored.enabled) _setOfferConfigEnabled(offerId, false);
-        if (!_referencesMatch(stored, params)) {
+        if (!_matches(stored, params)) {
             _diamondCall(
                 "updateOfferConfigReferences",
                 abi.encodeCall(
                     IDiamondProxy.updateOfferConfigReferences,
-                    (offerId, params.quoterId, params.feeConfigId, params.proceedsVaultId, params.sourceVaultId)
+                    (
+                        offerId,
+                        params.quoterId,
+                        params.feeConfigId,
+                        params.proceedsVaultId,
+                        params.sourceVaultId,
+                        params.destinationVaultId
+                    )
                 )
-            );
-        }
-        if (stored.destinationVaultId != params.destinationVaultId) {
-            _diamondCall(
-                "setOfferDestinationVault",
-                abi.encodeCall(IDiamondProxy.setOfferDestinationVault, (offerId, params.destinationVaultId))
             );
         }
         if (enabled && !stored.enabled) _setOfferConfigEnabled(offerId, true);
@@ -396,18 +397,11 @@ abstract contract OfferSetup is OfferConfiguration {
         return storedDecimals;
     }
 
-    function _matches(OfferConfig memory offer, MakeOfferConfigParams memory params) private pure returns (bool) {
-        return _referencesMatch(offer, params) && offer.destinationVaultId == params.destinationVaultId;
-    }
-
     /// @dev The references `updateOfferConfigReferences` sets.
-    function _referencesMatch(OfferConfig memory offer, MakeOfferConfigParams memory params)
-        private
-        pure
-        returns (bool)
-    {
+    function _matches(OfferConfig memory offer, MakeOfferConfigParams memory params) private pure returns (bool) {
         return offer.quoterId == params.quoterId && offer.feeConfigId == params.feeConfigId
-            && offer.proceedsVaultId == params.proceedsVaultId && offer.sourceVaultId == params.sourceVaultId;
+            && offer.proceedsVaultId == params.proceedsVaultId && offer.sourceVaultId == params.sourceVaultId
+            && offer.destinationVaultId == params.destinationVaultId;
     }
 
     function _allocate(uint256 count) private pure returns (NamedIds memory) {

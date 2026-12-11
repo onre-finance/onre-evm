@@ -209,13 +209,16 @@ Each offer names up to two Liquidity vaults, as on Solana:
   accounts its whole net managed input here instead of burning it.
 
 Both must be `Liquidity` vaults. One vault may hold both roles, because balances
-are kept per token. The source is set at creation and by
-`updateOfferConfigReferences`, whose last argument is the source and which
-leaves the destination as it is. The destination is set at creation through
-`MakeOfferConfigParams.destinationVaultId` or by the boss with
-`setOfferDestinationVault(offerConfigId, vaultId)`, zero clearing it; setting it
-emits `OfferDestinationVaultSet(offerConfigId, previous, new)`, also at creation
-when nonzero. `getOfferConfig` returns it as its seventeenth word.
+are kept per token. Both are set at creation through `MakeOfferConfigParams`, and
+afterwards by the boss with
+`updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId)`,
+which replaces all five references under the creation rules, zero clearing a
+vault. It reverts with `NoChangeError` only when none of the five changes. Every
+successful update emits `OfferConfigReferencesUpdated`, whose last field is the
+source, as before custody was split; when the destination changes,
+`OfferDestinationVaultSet(offerConfigId, previous, new)` follows it. Creation
+emits `OfferDestinationVaultSet` too when the destination is nonzero.
+`getOfferConfig` returns the destination as its seventeenth word.
 
 `sourceVaultId` occupies the slot of the former single `liquidityVaultId` and
 `destinationVaultId` is appended, so deployed offers keep their behaviour without

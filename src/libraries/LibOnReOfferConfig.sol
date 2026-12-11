@@ -92,10 +92,14 @@ library LibOnReOfferConfig {
         offer.exists = true;
         offer.pricerId = params.pricerId;
         _setOfferReferences(
-            offerConfigId, offer, params.quoterId, params.feeConfigId, params.proceedsVaultId, params.sourceVaultId
+            offerConfigId,
+            offer,
+            params.quoterId,
+            params.feeConfigId,
+            params.proceedsVaultId,
+            params.sourceVaultId,
+            params.destinationVaultId
         );
-        _validateCustodyVault(params.destinationVaultId);
-        offer.destinationVaultId = params.destinationVaultId;
 
         emit OfferConfigCreated(
             offerConfigId,
@@ -115,37 +119,34 @@ library LibOnReOfferConfig {
         }
     }
 
-    /// @dev Replaces the source vault and leaves the destination vault to `_setOfferDestinationVault`.
+    /// @notice Replaces the offer's components, both custody vaults included, with the creation rules.
+    /// @dev Every successful call emits `OfferConfigReferencesUpdated`, which predates the destination
+    /// and so does not carry it; `OfferDestinationVaultSet` follows when the destination changes.
+    /// Vault balances stay with their vault when the offer moves to another one.
     function _updateOfferConfigReferences(
         bytes32 offerConfigId,
         bytes32 quoterId,
         bytes32 feeConfigId,
         bytes32 proceedsVaultId,
-        bytes32 sourceVaultId
+        bytes32 sourceVaultId,
+        bytes32 destinationVaultId
     ) internal {
         LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
         OfferConfig storage offer = LibOnReValidation._requireOfferConfig(offerConfigId);
+        bytes32 previousDestinationVaultId = offer.destinationVaultId;
         if (
             offer.quoterId == quoterId && offer.feeConfigId == feeConfigId && offer.proceedsVaultId == proceedsVaultId
-                && offer.sourceVaultId == sourceVaultId
+                && offer.sourceVaultId == sourceVaultId && previousDestinationVaultId == destinationVaultId
         ) {
             revert NoChangeError();
         }
-        _setOfferReferences(offerConfigId, offer, quoterId, feeConfigId, proceedsVaultId, sourceVaultId);
+        _setOfferReferences(
+            offerConfigId, offer, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId
+        );
         emit OfferConfigReferencesUpdated(offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId);
-    }
-
-    /// @notice Chooses the Liquidity vault that takes custody of this offer's input; zero clears it.
-    /// @dev A buy routes its refill share there, a sell its net managed input instead of burning it.
-    /// The vault's balances stay with it when the offer moves to another vault.
-    function _setOfferDestinationVault(bytes32 offerConfigId, bytes32 destinationVaultId) internal {
-        LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
-        OfferConfig storage offer = LibOnReValidation._requireOfferConfig(offerConfigId);
-        bytes32 previousDestinationVaultId = offer.destinationVaultId;
-        if (previousDestinationVaultId == destinationVaultId) revert NoChangeError();
-        _validateCustodyVault(destinationVaultId);
-        offer.destinationVaultId = destinationVaultId;
-        emit OfferDestinationVaultSet(offerConfigId, previousDestinationVaultId, destinationVaultId);
+        if (previousDestinationVaultId != destinationVaultId) {
+            emit OfferDestinationVaultSet(offerConfigId, previousDestinationVaultId, destinationVaultId);
+        }
     }
 
     /// @notice Chooses the Prop AMM quoter whose pair tracker records this offer's executed volume.
@@ -271,7 +272,8 @@ library LibOnReOfferConfig {
         bytes32 quoterId,
         bytes32 feeConfigId,
         bytes32 proceedsVaultId,
-        bytes32 sourceVaultId
+        bytes32 sourceVaultId,
+        bytes32 destinationVaultId
     ) private {
         _validatePricer(offerConfigId, offer, offer.pricerId);
         Quoter storage quoter = LibOnReValidation._requireQuoter(quoterId);
@@ -282,6 +284,7 @@ library LibOnReOfferConfig {
         LibOnReValidation._requireVaultKind(feeConfig.feeVaultId, ConfigurableVaultKind.Fee);
         LibOnReValidation._requireVaultKind(proceedsVaultId, ConfigurableVaultKind.Proceeds);
         _validateCustodyVault(sourceVaultId);
+        _validateCustodyVault(destinationVaultId);
         if (offer.direction == OfferDirection.ManagedToAsset && sourceVaultId == bytes32(0)) {
             revert LiquidityVaultRequiredError(offerConfigId);
         }
@@ -290,6 +293,7 @@ library LibOnReOfferConfig {
         offer.feeConfigId = feeConfigId;
         offer.proceedsVaultId = proceedsVaultId;
         offer.sourceVaultId = sourceVaultId;
+        offer.destinationVaultId = destinationVaultId;
     }
 
     /// @dev A source or destination is optional, but when set it must be a Liquidity vault. One

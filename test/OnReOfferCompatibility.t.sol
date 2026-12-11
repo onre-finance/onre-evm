@@ -2,6 +2,7 @@
 pragma solidity 0.8.35;
 
 import {Vm} from "forge-std/Vm.sol";
+import {IDiamondLoupe} from "../src/diamond/contracts/interfaces/IDiamondLoupe.sol";
 import "../src/types/OnReAppEvents.sol";
 import "../src/types/OnReTypes.sol";
 import {OnReIds} from "../src/libraries/OnReIds.sol";
@@ -102,6 +103,17 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         assertEq(app.cancelFulfillmentRequest.selector, bytes4(0x8067a539));
         assertEq(app.fulfillWorkerRequest.selector, bytes4(0xeb00c4a8));
         assertEq(app.getOfferConfig.selector, bytes4(0x87982501));
+    }
+
+    function test_OfferAdminSelectorsChangedWithCustody() public view {
+        // Calls prepared against the old selectors find no facet and must be rebuilt.
+        assertEq(app.makeOfferConfig.selector, bytes4(0xae7cfefa));
+        assertEq(app.updateOfferConfigReferences.selector, bytes4(0xcf205f63));
+        IDiamondLoupe loupe = IDiamondLoupe(address(app));
+        assertTrue(loupe.facetAddress(bytes4(0xcf205f63)) != address(0));
+        // makeOfferConfig before the destination; the five-argument updateOfferConfigReferences.
+        assertEq(loupe.facetAddress(bytes4(0x1dc58eb8)), address(0));
+        assertEq(loupe.facetAddress(bytes4(0x937e47d8)), address(0));
     }
 
     function test_GetOfferConfigReturnsTheStoredOfferConfig() public view {

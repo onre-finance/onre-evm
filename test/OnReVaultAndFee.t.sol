@@ -136,9 +136,8 @@ contract OnReVaultAndFeeTest is OnReAppTestBase {
         app.setLiquidityVaultSettings(refillVault, 10_000, 0);
         bytes32 zeroFee = app.createFeeConfig(2, 0, 0, feeVaultId);
         app.updateOfferConfigReferences(
-            permissionlessOfferId, navPermissionlessQuoterId, zeroFee, proceedsVaultId, bytes32(0)
+            permissionlessOfferId, navPermissionlessQuoterId, zeroFee, proceedsVaultId, bytes32(0), refillVault
         );
-        app.setOfferDestinationVault(permissionlessOfferId, refillVault);
 
         _fundAndApproveUsd(user, 150e6);
         vm.prank(user);

@@ -21,7 +21,9 @@ contract OnReLiquidityVaultSettingsTest is OnReAppTestBase {
         // 1,000 tokens at $1 make a $1,000 TVL; a 10% refill target is 100 USD.
         managedToken.mint(address(this), 1_000e9);
         refillVault = app.createConfigurableVault(ConfigurableVaultKind.Liquidity, 1, vaultDestination, 1_000);
-        app.setOfferDestinationVault(permissionlessOfferId, refillVault);
+        app.updateOfferConfigReferences(
+            permissionlessOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, bytes32(0), refillVault
+        );
     }
 
     function test_SettingsAreStoredEmittedAndReturned() public {

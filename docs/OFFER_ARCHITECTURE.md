@@ -269,7 +269,10 @@ Rounding up never burns less than was paid for. Example: 100 tokens at $1 with a
 50% haircut pay $50, burn 50 tokens and keep 50; 100e9 + 7 base units paid at
 the same rate burn 50e9 + 4 and keep 50e9 + 3. The input fee is charged first, in
 the managed token, into the Fee vault; the split applies to the net input. Nothing
-is retained when nothing was withheld (a NAV sell, or a zero curve haircut).
+is retained when the payout equals the NAV output (`P == R`): a NAV sell, or a
+Prop AMM sell whose effective haircut, the greater of the curve and the cadence
+haircut, is zero. A zero curve haircut alone is not enough, since an active
+cadence wave can still withhold part of the output.
 
 `haircutVaultId` is set at creation through `MakeOfferConfigParams` and with
 `updateOfferConfigReferences`. Exactly the Prop AMM-quoted sells without a
@@ -279,8 +282,8 @@ sell with a destination keeps its whole net input there, haircut included, and a
 NAV sell or any buy withholds nothing. Moving a sell between NAV and the Prop AMM,
 or adding or removing its destination, changes the Haircut vault in the same call.
 
-A `Haircut` vault has no refill target or Liquidity settings. Only the boss
-(`DEFAULT_ADMIN_ROLE`) withdraws it, to its configured destination. It is a
+A `Haircut` vault has no refill target or Liquidity settings. Only an account
+with `DEFAULT_ADMIN_ROLE` withdraws it, to its configured destination. It is a
 logical balance like the others: the managed tokens sit in the Diamond and the
 vault credits the offer's input token. The retained amount is reported by the
 `ConfigurableVaultAccrued(haircutVaultId, tokenIn, retained, newBalance)` event of

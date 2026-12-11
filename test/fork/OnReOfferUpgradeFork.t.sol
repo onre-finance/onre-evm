@@ -235,36 +235,73 @@ contract OnReOfferUpgradeForkTest is Test {
         for (uint256 i; i < ids.length; ++i) {
             OfferConfig memory offer = app.getOfferConfig(ids[i]);
             if (offer.haircutVaultId == bytes32(0)) continue;
-            uint256 amount = 1_000 * 10 ** offer.tokenInDecimals;
-            ExecutionAccounting memory preview = app.previewExecution(ids[i], amount);
+            _assertPaidShareBurn(ids[i], offer, _withheldTradeAmount(ids[i], offer));
+        }
+    }
+
+    /// @dev Executes one sale that the live curve and cadence haircut reduce, and checks that it burns
+    /// exactly the paid share and that the Haircut vault receives the rest. Funds before previewing,
+    /// since minting the input moves the TVL a hard-wall target reads.
+    function _assertPaidShareBurn(bytes32 id, OfferConfig memory offer, uint256 amount) private {
+        uint256 snapshot = vm.snapshotState();
+        _fund(offer.tokenIn, offer.tokenOut, amount);
+        ExecutionAccounting memory preview = app.previewExecution(id, amount);
+        uint256 rawAmountOut = _navOutput(offer, preview);
+        uint256 vaultBefore = app.configurableVaultBalance(offer.haircutVaultId, offer.tokenIn);
+        uint256 supplyBefore = IERC20(offer.tokenIn).totalSupply();
+        TakeOfferParams memory params;
+        params.offerConfigId = id;
+        params.grossInputAmount = amount;
+        params.deadline = uint64(block.timestamp + 1 hours);
+        vm.recordLogs();
+        vm.prank(trader);
+        assertEq(app.takeOffer(params), preview.amountOut, "preview and execution differ");
+        uint256 burned = _burnedByDiamond(offer.tokenIn, vm.getRecordedLogs());
+        uint256 retained = app.configurableVaultBalance(offer.haircutVaultId, offer.tokenIn) - vaultBefore;
+        // Visible with -vv: the paid-share burn on the live pair.
+        emit log_named_bytes32("offer", id);
+        emit log_named_uint("  gross input", amount);
+        emit log_named_uint("  NAV output", rawAmountOut);
+        emit log_named_uint("  paid output", preview.amountOut);
+        emit log_named_uint("  burned", burned);
+        emit log_named_uint("  retained in the Haircut vault", retained);
+        assertGt(retained, 0, "the sale retained nothing");
+        assertEq(
+            burned,
+            Math.mulDiv(preview.netInputAmount, preview.amountOut, rawAmountOut, Math.Rounding.Ceil),
+            "burn is not the paid share"
+        );
+        assertEq(burned + retained, preview.netInputAmount, "net input not split into burn and haircut");
+        assertEq(supplyBefore - IERC20(offer.tokenIn).totalSupply(), burned, "supply drop is not the burn");
+        vm.revertToState(snapshot);
+    }
+
+    /// @dev The smallest of a range of sale sizes the live Prop AMM pays less than the NAV output
+    /// for. Fails rather than passing without a haircut: a sale the haircut does not reduce burns
+    /// everything and retains nothing, which would satisfy the split checks vacuously.
+    function _withheldTradeAmount(bytes32 id, OfferConfig memory offer) private returns (uint256) {
+        for (uint256 tokens = 1_000; tokens <= 100_000_000; tokens *= 10) {
+            uint256 amount = tokens * 10 ** offer.tokenInDecimals;
             uint256 snapshot = vm.snapshotState();
             _fund(offer.tokenIn, offer.tokenOut, amount);
-            TakeOfferParams memory params;
-            params.offerConfigId = ids[i];
-            params.grossInputAmount = amount;
-            params.deadline = uint64(block.timestamp + 1 hours);
-            vm.recordLogs();
-            vm.prank(trader);
-            assertEq(app.takeOffer(params), preview.amountOut, "preview and execution differ");
-            uint256 burned = _burnedByDiamond(offer.tokenIn, vm.getRecordedLogs());
-            uint256 retained = app.configurableVaultBalance(haircutVaultId, offer.tokenIn);
-            uint256 rawAmountOut = OnReMath._calculateRedemptionAssetOutAmount(
-                preview.netInputAmount, preview.price, offer.tokenInDecimals, offer.tokenOutDecimals
-            );
-            // Visible with -vv: the paid-share burn on the live pair.
-            emit log_named_bytes32("offer", ids[i]);
-            emit log_named_uint("  NAV output", rawAmountOut);
-            emit log_named_uint("  paid output", preview.amountOut);
-            emit log_named_uint("  burned", burned);
-            emit log_named_uint("  retained in the Haircut vault", retained);
-            assertEq(
-                burned,
-                Math.mulDiv(preview.netInputAmount, preview.amountOut, rawAmountOut, Math.Rounding.Ceil),
-                "burn is not the paid share"
-            );
-            assertEq(burned + retained, preview.netInputAmount, "net input not split into burn and haircut");
+            (bool ok, bytes memory data) =
+                DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.previewExecution, (id, amount)));
             vm.revertToState(snapshot);
+            // A larger sale only fails the same way, typically on the source vault's liquidity.
+            if (!ok) break;
+            ExecutionAccounting memory preview = abi.decode(data, (ExecutionAccounting));
+            if (preview.amountOut < _navOutput(offer, preview)) return amount;
         }
+        revert(
+            "no live Prop AMM sale size is reduced by a haircut: set a curve or cadence haircut to rehearse the paid-share burn"
+        );
+    }
+
+    /// @dev The NAV output before the haircut, at the preview's price: what a NAV sell pays.
+    function _navOutput(OfferConfig memory offer, ExecutionAccounting memory preview) private pure returns (uint256) {
+        return OnReMath._calculateRedemptionAssetOutAmount(
+            preview.netInputAmount, preview.price, offer.tokenInDecimals, offer.tokenOutDecimals
+        );
     }
 
     /// @dev The trade's burn: the token's `Transfer` from the Diamond to the zero address.
@@ -419,14 +456,15 @@ contract OnReOfferUpgradeForkTest is Test {
             LegacyOfferConfigView memory offer = _offerView(ids[i]);
             observation.offerView = offer;
             uint256 amount = 1_000 * 10 ** offer.tokenInDecimals;
-            (, observation.preview) =
-                DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.previewExecution, (ids[i], amount)));
             for (uint256 slot = 1; slot <= 5; ++slot) {
                 observation.referenceSlots[slot - 1] = vm.load(DIAMOND, bytes32(_offerSlot(ids[i]) + slot));
             }
-            // Execute a real trade and roll it back, so each observation starts from the same state.
+            // Preview and execute a real trade and roll it back, so each observation starts from the
+            // same state. Fund first: minting the input moves the TVL a hard-wall target reads.
             uint256 snapshot = vm.snapshotState();
             _fund(offer.tokenIn, offer.tokenOut, amount);
+            (, observation.preview) =
+                DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.previewExecution, (ids[i], amount)));
             TakeOfferParams memory params;
             params.offerConfigId = ids[i];
             params.grossInputAmount = amount;

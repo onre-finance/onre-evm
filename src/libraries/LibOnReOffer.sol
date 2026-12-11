@@ -210,10 +210,10 @@ library LibOnReOffer {
     }
 
     /// @dev The net managed input a sell keeps for its Haircut vault: what is left after burning the
-    /// share it paid for, `ceil(net × paid / raw)`, where `raw` is the NAV output the Prop AMM curve
-    /// reduced, at the same price. Rounding up never burns less than was paid for. Zero without a
-    /// Haircut vault, which every offer but a Prop AMM sell without a destination has, and when
-    /// nothing was withheld.
+    /// share it paid for, `ceil(net × paid / raw)`, where `raw` is the NAV output the Prop AMM haircut
+    /// (the greater of the curve and the cadence haircut) reduced, at the same price. Rounding up never
+    /// burns less than was paid for. Zero without a Haircut vault, which every offer but a Prop AMM
+    /// sell without a destination has, and when the payout equals the NAV output.
     function _retainedHaircut(OfferConfig storage offer, ExecutionAccounting memory accounting)
         private
         view

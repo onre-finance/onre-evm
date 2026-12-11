@@ -66,7 +66,8 @@ configuration references; contract IDs are still derived by `OnReIds`.
   it. It is part of the references setup compares and updates. Each committed
   config defines a `haircut` vault, with the withdrawal destination of its other
   vaults, and names it on its Prop AMM sell. See "Haircut vault: burning only the
-  paid share" in `OFFER_ARCHITECTURE.md`.
+  paid share" in `OFFER_ARCHITECTURE.md`. To give a deployed offer its Haircut vault,
+  follow "Prop AMM sells and the Haircut vault" below rather than running setup.
   Each offer requires an explicit `enabled` boolean; setup reconciles that state on-chain.
 
 A named pricer reference must match the offer's managed token and its canonical
@@ -270,21 +271,35 @@ reference update must name a Haircut vault for these sells.
 
 On Ethereum mainnet `onyc-to-usdg-prop` (`0x86092dbbf68dd31d80637436a5709cacee0b8dfc80749269d769089ca48b1535`)
 is such an offer according to `script/config/ethereum-mainnet-live.json`; the fork
-rehearsal logs every live one. To start keeping its
-haircut, run setup with the committed config after the cut and the migration. Its
-`haircut` vault entry and the offer's `haircutVault` make setup propose, in the
-admin Safe batch:
+rehearsal logs every live one. To start keeping its haircut after the cut and the
+migration, the admin Safe executes one hand-built batch of two calls:
 
 1. `createConfigurableVault(4, 0, <withdrawal destination>, 0)`: kind 4 is
    `Haircut`, so the vault ID is `OnReIds._configurableVaultId(Haircut, 0)`.
-2. `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, 0, haircutVaultId)`
-   with the offer's current references.
+2. `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, 0, haircutVaultId)`,
+   with `quoterId`, `feeConfigId`, `proceedsVaultId` and `sourceVaultId` copied
+   from the offer's current on-chain references (read them with
+   `getOfferConfig(offerConfigId)` just before building the batch), destination
+   zero, and the new vault's ID.
 
-The batch can also be built by hand with those two calls. Until it executes, the
-sell burns its whole net input as before. `test_SafeGivesLivePropAmmSellsAHaircutVault`
-in the fork rehearsal runs this step against the live Diamond and checks the paid-
-share burn on the live pair. Only the boss withdraws a Haircut vault, to its
-configured destination, with `withdrawConfigurableVault` or
+This is the default procedure for a haircut-only change: it touches nothing but
+the new vault and that one reference, and leaves every offer's enabled state and
+other references as they are. Until it executes, the sell burns its whole net
+input as before. `test_SafeGivesLivePropAmmSellsAHaircutVault` in the fork
+rehearsal runs this batch against the live Diamond and checks the paid-share burn
+on the live pair.
+
+Setup with the committed config proposes the same two calls, because the config
+defines a `haircut` vault and names it on the offer, but it is only an alternative
+and needs care. Setup reconciles every offer in the config to it, not just the
+Haircut vault: it disables an enabled offer whose config entry says
+`"enabled": false` (the committed `ethereum-mainnet-live.json` says so for all
+three offers), and it replaces any reference that differs from the config. Before
+running it, make the config match the live state (enabled flags, quoters, fee
+configs and vaults), and check every call it proposes, not only the two above.
+
+A Haircut vault is withdrawn only by an account with `DEFAULT_ADMIN_ROLE` (the
+admin Safe), to its configured destination, with `withdrawConfigurableVault` or
 `withdrawAllConfigurableVault(haircutVaultId, managedToken)`.
 
 The same cut adds `setFeeConfigTokenDecimals`. Existing fee configs read

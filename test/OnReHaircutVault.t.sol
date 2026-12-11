@@ -124,6 +124,65 @@ contract OnReHaircutVaultTest is OnReAppTestBase {
         assertEq(app.configurableVaultBalance(haircutVaultId, address(managedToken)), 0);
     }
 
+    /// @dev The NAV output `R` is recomputed at the trade's price, the selected Pricer's, not the
+    /// canonical one. The canonical Pricer prices the token at $1, the selected one at $2. With 200
+    /// tokens in supply the wall is $200, so 100 tokens sold at $2 ($200 NAV output) price at a
+    /// utilization of one: the 50% haircut pays $100, so 50 tokens are burned and 50 kept. At the
+    /// canonical price `R` would be $100, and the sell would burn all 100.
+    function test_PaidShareUsesTheSelectedPricersPrice() public {
+        bytes32 selectedPricerId = app.createPricerInstance(address(managedToken), PricingDenomination.Usd, 1);
+        app.addPricingVector(
+            selectedPricerId,
+            PricingVector({startTime: 1, baseTime: 1, basePrice: 2e9, apr: 0, priceFixDuration: 1 days})
+        );
+        MakeOfferConfigParams memory params = _params(address(managedToken), address(usd), 32, propAmmId);
+        params.sourceVaultId = liquidityVaultId;
+        params.haircutVaultId = haircutVaultId;
+        params.pricerId = selectedPricerId;
+        bytes32 offerId = app.makeOfferConfig(params);
+        managedToken.mint(user, 100e9);
+        managedToken.mint(makeAddr("holder"), 100e9);
+
+        ExecutionAccounting memory preview = app.previewExecution(offerId, 100e9);
+        assertEq(preview.price, 2e9);
+        assertEq(preview.amountOut, 100e6);
+        assertEq(_sell(offerId, 100e9), 100e6);
+
+        assertEq(usd.balanceOf(user), 100e6);
+        assertEq(managedToken.totalSupply(), 200e9 - 50e9);
+        assertEq(app.configurableVaultBalance(haircutVaultId, address(managedToken)), 50e9);
+        assertEq(managedToken.balanceOf(address(app)), 50e9);
+    }
+
+    /// @dev A zero curve haircut does not mean nothing is withheld: once a sell has started the
+    /// epoch, an active cadence wave reduces the next sell's output, and the reduced share is kept.
+    function test_CadenceWaveWithoutACurveHaircutRetainsTokens() public {
+        PropAmmConfig memory config = _basePropAmmTestConfig();
+        config.curvePegHaircutBps = 0;
+        config.cadenceThreshold = 1;
+        config.cadenceWaveScaled = 10_000;
+        bytes32 cadenceId = _createConfiguredPropAmm(1, config);
+        bytes32 offerId = _sellOffer(31, OfferExecution.Instant, cadenceId, bytes32(0), haircutVaultId);
+        managedToken.mint(user, 200e9);
+
+        // The first sell of the epoch: no trade yet, so no wave, and everything is burned.
+        assertEq(_sell(offerId, 100e9), 100e6);
+        assertEq(managedToken.totalSupply(), 100e9);
+        assertEq(app.configurableVaultBalance(haircutVaultId, address(managedToken)), 0);
+
+        ExecutionAccounting memory preview = app.previewExecution(offerId, 100e9);
+        uint256 raw = OnReMath._calculateRedemptionAssetOutAmount(100e9, preview.price, 9, 6);
+        assertEq(raw, 100e6);
+        assertLt(preview.amountOut, raw);
+        uint256 burned = Math.mulDiv(100e9, preview.amountOut, raw, Math.Rounding.Ceil);
+
+        assertEq(_sell(offerId, 100e9), preview.amountOut);
+
+        assertEq(managedToken.totalSupply(), 100e9 - burned);
+        assertGt(100e9 - burned, 0);
+        assertEq(app.configurableVaultBalance(haircutVaultId, address(managedToken)), 100e9 - burned);
+    }
+
     /// @dev With a destination the whole net input is kept there, haircut included: no burn and no
     /// Haircut vault.
     function test_SellWithADestinationKeepsTheWholeInputThere() public {

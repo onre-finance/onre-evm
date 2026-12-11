@@ -186,25 +186,6 @@ struct OfferConfig {
     bytes32 pricerId;
 }
 
-/// @notice Stable return shape of `getOfferConfig`.
-/// @dev Integrators decode this layout, so it stays fixed while the stored `OfferConfig` evolves.
-struct OfferConfigView {
-    address tokenIn;
-    /// @dev The offer's `OfferAccess`, in the word and under the name that held the legacy flow.
-    /// A worker offer reports its access here; `getOfferConfigV2` returns its execution.
-    OfferAccess flow;
-    OfferDirection direction;
-    bytes32 quoterId;
-    bytes32 feeConfigId;
-    bytes32 proceedsVaultId;
-    bytes32 liquidityVaultId;
-    address tokenOut;
-    uint8 tokenOutDecimals;
-    uint8 tokenInDecimals;
-    bool enabled;
-    bool exists;
-}
-
 struct MakeOfferConfigParams {
     address tokenIn;
     address tokenOut;

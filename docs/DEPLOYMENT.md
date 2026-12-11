@@ -125,8 +125,8 @@ directly after it:
 
 1. Run `pnpm exec gemforge deploy <target>`. It deploys the new facets and, because
    the mainnet targets set `manualCut`, prints the `diamondCut` calldata instead of
-   sending it. The cut replaces the application facets, adds `getOfferConfigV2`,
-   `migrateOfferConfigs`, `createFulfillmentRequestWithApproval`, and the whitelist
+   sending it. The cut replaces the application facets (including `getOfferConfig`,
+   whose return layout changes; see below), adds `migrateOfferConfigs`, `createFulfillmentRequestWithApproval`, and the whitelist
    functions, and removes the old `makeOfferConfig` selector, whose parameter struct
    changed.
 2. Before the cut executes, run `script/MigrateOfferConfigs.s.sol` with the
@@ -166,12 +166,35 @@ refuses it with `OfferConfigMigrationRequiredError`, so it cannot be opened by
 mistake as a whitelisted instant offer; after the migration it is permissionless +
 worker again and its open requests can be filled.
 
-The same cut changes what the `flow` field means in `getOfferConfig` and in the
-`OfferConfigCreated` and `OfferExecuted` events: it now carries the offer's access
-(`0` Permissioned, `1` Permissionless, `2` Whitelisted). Its position, its `uint8`
-encoding and the event topics are unchanged. A worker offer now reports its access
-there instead of `2`; read its execution from `getOfferConfigV2` or
-`OfferConfigModeSet`. Indexers that read `2` as a worker offer must be updated.
+`getOfferConfig(bytes32)` keeps its selector, `0x87982501`, but returns a
+different layout after the cut: the stored `OfferConfig`, sixteen static words,
+instead of the twelve-word view. `instanceId` and `execution` now follow
+`direction`, so every later field moves, and `pressureQuoterId` and `pricerId`
+are appended. A client still on the old ABI either fails to decode the result
+after the cut or gets wrong values, depending on how strict its decoder is (for
+example, the old layout expects the booleans `enabled` and `exists` in words where
+the new layout carries other fields), so it must not be relied on either way. A
+client that decodes with the new ABI fails against a Diamond that is not cut yet. The frontend, the backend, and the Java
+bindings must therefore move to the new ABI together with the upgrade.
+
+The scripts of this version that decode `getOfferConfig` need the cut Diamond and
+revert against an older one: `DepositLiquidityVault`, and every script built on
+`OfferSetup` once one of its offers exists (`SetupOffers`, `AssetToManagedOffer`,
+`AssetToManagedPermissionedOffer`, and `PropAmmManagedToAssetOfferMainnet`).
+`MigrateOfferConfigs` only checks before the cut that the call succeeds or reverts
+with `OfferConfigNotFoundError`, without decoding it, so it works on both; it reads
+the new layout only after the cut, to verify. `DisableOffer` never reads the offer:
+it simulates `setOfferConfigEnabled(offerId, false)`, which is unchanged by the
+cut, so it works on either version. An offer that is already disabled ends it with
+a log and no transaction; any other failure stops it with the Diamond's error.
+
+The `OfferConfigCreated` and `OfferExecuted` events rename their `flow` field to
+`access` and carry the offer's access in it (`0` Permissioned, `1` Permissionless,
+`2` Whitelisted). Its position, its `uint8` encoding, its indexing, and the event
+topics are unchanged, so raw log decoding is unaffected; code that reads the field
+by name from the ABI, such as the generated Java event classes, must use `access`.
+In the legacy `flow` field `2` meant a worker offer; read execution from
+`getOfferConfig` or `OfferConfigModeSet` instead.
 
 The cut also adds `addToWhitelist`, `removeFromWhitelist`, and `isWhitelisted`.
 The whitelist is a new mapping appended at the end of the application storage, so

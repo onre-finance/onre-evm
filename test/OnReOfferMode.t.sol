@@ -9,10 +9,10 @@ import "./helpers/OnReAppTestBase.sol";
 
 /// @notice Offers store who may trade (access) separately from how a trade settles (execution).
 contract OnReOfferModeTest is OnReAppTestBase {
-    function test_StoredModesAndTheViewFlowCarriesAccess() public view {
+    function test_StoredModesKeepAccessAndExecutionApart() public view {
         _assertMode(permissionedOfferId, OfferAccess.Permissioned, OfferExecution.Instant);
         _assertMode(permissionlessOfferId, OfferAccess.Permissionless, OfferExecution.Instant);
-        // A worker offer reports its access in `flow`, not the legacy Worker value.
+        // A worker offer stores its access, not the legacy Worker value.
         _assertMode(workerOfferId, OfferAccess.Permissionless, OfferExecution.Worker);
     }
 
@@ -52,8 +52,8 @@ contract OnReOfferModeTest is OnReAppTestBase {
     function test_PermissionedWorkerOfferTakesRequestsWithAnApproval() public {
         bytes32 offerId =
             _make(address(managedToken), address(usd), OfferAccess.Permissioned, OfferExecution.Worker, navQuoterId);
-        // Only access changes what a user must present; the view's `flow` reports that access.
-        assertEq(uint8(app.getOfferConfig(offerId).flow), uint8(OfferAccess.Permissioned));
+        // Only access changes what a user must present.
+        assertEq(uint8(app.getOfferConfig(offerId).access), uint8(OfferAccess.Permissioned));
         _depositLiquidity(1_000e6);
         managedToken.mint(user, 100e9);
         ApprovalMessage memory approval = ApprovalMessage({user: user, expiry: uint64(block.timestamp + 1 hours)});
@@ -207,9 +207,8 @@ contract OnReOfferModeTest is OnReAppTestBase {
     }
 
     function _assertMode(bytes32 offerId, OfferAccess access, OfferExecution execution) private view {
-        OfferConfig memory offer = app.getOfferConfigV2(offerId);
+        OfferConfig memory offer = app.getOfferConfig(offerId);
         assertEq(uint8(offer.access), uint8(access));
         assertEq(uint8(offer.execution), uint8(execution));
-        assertEq(uint8(app.getOfferConfig(offerId).flow), uint8(access));
     }
 }

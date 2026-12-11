@@ -24,9 +24,9 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
 
     function test_InstantOffersWorkBeforeMigration() public {
         // Permissioned and Permissionless flows share their values with OfferAccess.
-        assertEq(uint8(app.getOfferConfig(permissionedOfferId).flow), uint8(OfferFlow.Permissioned));
-        assertEq(uint8(app.getOfferConfig(permissionlessOfferId).flow), uint8(OfferFlow.Permissionless));
-        assertEq(app.getOfferConfigV2(permissionlessOfferId).instanceId, 0);
+        assertEq(uint8(app.getOfferConfig(permissionedOfferId).access), uint8(OfferFlow.Permissioned));
+        assertEq(uint8(app.getOfferConfig(permissionlessOfferId).access), uint8(OfferFlow.Permissionless));
+        assertEq(app.getOfferConfig(permissionlessOfferId).instanceId, 0);
 
         _fundAndApproveUsd(user, 100e6);
         vm.prank(user);
@@ -36,11 +36,10 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
     function test_UnmigratedLegacyWorkerOfferReadsAsAnUntradeableWhitelistedOffer() public {
         // The legacy Worker value (2) is `OfferAccess.Whitelisted`, and the legacy layout left
         // execution (Instant) and the instance ID at zero.
-        OfferConfig memory offer = app.getOfferConfigV2(workerOfferId);
+        OfferConfig memory offer = app.getOfferConfig(workerOfferId);
         assertEq(uint8(offer.access), uint8(OfferAccess.Whitelisted));
         assertEq(uint8(offer.execution), uint8(OfferExecution.Instant));
         assertEq(offer.instanceId, 0);
-        assertEq(uint8(app.getOfferConfig(workerOfferId).flow), uint8(OfferAccess.Whitelisted));
 
         // Its whitelist is empty, and the boss cannot add to it before the migration.
         managedToken.mint(user, 100e9);
@@ -167,7 +166,7 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
         ids[0] = offerId;
 
         assertEq(app.migrateOfferConfigs(ids), 0);
-        assertEq(app.getOfferConfigV2(offerId).instanceId, 77);
+        assertEq(app.getOfferConfig(offerId).instanceId, 77);
     }
 
     function test_RevertWhen_MigratedOfferDoesNotExist() public {
@@ -206,12 +205,10 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
         private
         view
     {
-        OfferConfig memory offer = app.getOfferConfigV2(offerId);
+        OfferConfig memory offer = app.getOfferConfig(offerId);
         assertEq(offer.instanceId, instanceId);
         assertEq(uint8(offer.access), uint8(access));
         assertEq(uint8(offer.execution), uint8(execution));
-        // `getOfferConfig` reports access in `flow`, also for a migrated worker offer.
-        assertEq(uint8(app.getOfferConfig(offerId).flow), uint8(access));
     }
 
     function _allOffers() private view returns (bytes32[] memory ids) {

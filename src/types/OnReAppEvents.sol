@@ -62,13 +62,13 @@ event FeeConfigEnabledSet(bytes32 indexed feeConfigId, bool enabled);
 /// @dev Emitted once per fee config, when it is bound to an input-token decimals value.
 event FeeConfigTokenDecimalsSet(bytes32 indexed feeConfigId, uint8 tokenDecimals);
 
-/// @dev `flow` carries the offer's `OfferAccess`, in the position and under the name that held
-/// the legacy flow. The topic is unchanged: both encode as `uint8`.
+/// @dev `access` sits in the position that held the legacy `flow`. The topic is unchanged: both
+/// encode as `uint8`.
 event OfferConfigCreated(
     bytes32 indexed offerConfigId,
     address indexed tokenIn,
     address indexed tokenOut,
-    OfferAccess flow,
+    OfferAccess access,
     OfferDirection direction,
     bytes32 quoterId,
     bytes32 feeConfigId,
@@ -94,11 +94,12 @@ event OfferPricerSet(bytes32 indexed offerConfigId, bytes32 previousPricerId, by
 event OfferWhitelistEntryAdded(bytes32 indexed offerConfigId, address indexed account);
 /// @dev `account` can no longer take the Whitelisted offer.
 event OfferWhitelistEntryRemoved(bytes32 indexed offerConfigId, address indexed account);
-/// @dev `flow` carries the offer's `OfferAccess`, as in `OfferConfigCreated`; the topic is unchanged.
+/// @dev `access` sits in the position that held the legacy `flow`, as in `OfferConfigCreated`;
+/// the topic is unchanged.
 event OfferExecuted(
     bytes32 indexed offerConfigId,
     address indexed user,
-    OfferAccess indexed flow,
+    OfferAccess indexed access,
     uint256 grossInputAmount,
     uint256 feeAmount,
     uint256 netInputAmount,

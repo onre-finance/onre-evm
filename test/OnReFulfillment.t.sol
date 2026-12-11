@@ -24,7 +24,7 @@ contract OnReFulfillmentTest is OnReAppTestBase {
             address(alternativeUsd), address(managedToken), OfferFlow.Worker, navQuoterId, feeConfigId, liquidityVaultId
         );
         assertEq(uint8(app.getOfferConfig(workerBuy).direction), uint8(OfferDirection.AssetToManaged));
-        assertEq(uint8(app.getOfferConfigV2(workerBuy).execution), uint8(OfferExecution.Worker));
+        assertEq(uint8(app.getOfferConfig(workerBuy).execution), uint8(OfferExecution.Worker));
     }
 
     function test_TakeOfferDispatchRejectsWorkerAndEnforcesUserProtections() public {

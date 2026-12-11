@@ -40,12 +40,12 @@ contract OnReOfferPressureLinkTest is OnReAppTestBase {
     }
 
     function test_LinkIsStoredEmittedAndDetachable() public {
-        assertEq(app.getOfferConfigV2(navSellOfferId).pressureQuoterId, bytes32(0));
+        assertEq(app.getOfferConfig(navSellOfferId).pressureQuoterId, bytes32(0));
 
         vm.expectEmit(address(app));
         emit OfferPressureQuoterSet(navSellOfferId, bytes32(0), propAmmId);
         app.setOfferPressureQuoter(navSellOfferId, propAmmId);
-        assertEq(app.getOfferConfigV2(navSellOfferId).pressureQuoterId, propAmmId);
+        assertEq(app.getOfferConfig(navSellOfferId).pressureQuoterId, propAmmId);
 
         vm.expectRevert(NoChangeError.selector);
         app.setOfferPressureQuoter(navSellOfferId, propAmmId);
@@ -53,7 +53,7 @@ contract OnReOfferPressureLinkTest is OnReAppTestBase {
         vm.expectEmit(address(app));
         emit OfferPressureQuoterSet(navSellOfferId, propAmmId, bytes32(0));
         app.setOfferPressureQuoter(navSellOfferId, bytes32(0));
-        assertEq(app.getOfferConfigV2(navSellOfferId).pressureQuoterId, bytes32(0));
+        assertEq(app.getOfferConfig(navSellOfferId).pressureQuoterId, bytes32(0));
 
         vm.expectRevert(NoChangeError.selector);
         app.setOfferPressureQuoter(navSellOfferId, bytes32(0));
@@ -136,7 +136,7 @@ contract OnReOfferPressureLinkTest is OnReAppTestBase {
         app.setOfferPressureQuoter(propAmmSellOfferId, otherPropAmmId);
 
         app.setOfferPressureQuoter(propAmmSellOfferId, propAmmId);
-        assertEq(app.getOfferConfigV2(propAmmSellOfferId).pressureQuoterId, propAmmId);
+        assertEq(app.getOfferConfig(propAmmSellOfferId).pressureQuoterId, propAmmId);
 
         // Naming its own quoter changes nothing about where a Prop AMM offer records: one sell, counted once.
         _sell(propAmmSellOfferId, 1_000_000_000);
@@ -246,8 +246,8 @@ contract OnReOfferPressureLinkTest is OnReAppTestBase {
         app.updateOfferConfigReferences(
             navSellOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId
         );
-        assertEq(app.getOfferConfigV2(navSellOfferId).quoterId, navPermissionlessQuoterId);
-        assertEq(app.getOfferConfigV2(navSellOfferId).pressureQuoterId, propAmmId);
+        assertEq(app.getOfferConfig(navSellOfferId).quoterId, navPermissionlessQuoterId);
+        assertEq(app.getOfferConfig(navSellOfferId).pressureQuoterId, propAmmId);
 
         _sell(navSellOfferId, 1_000_000_000);
         assertEq(app.getPropAmmState(propAmmId).currentSellValueStable, 1_000_000);

@@ -17,7 +17,6 @@ import {
     ConfigurableVault,
     FeeConfig,
     MakeOfferConfigParams,
-    OfferConfigView,
     OfferDirection,
     OfferAccess,
     OfferConfig,
@@ -328,7 +327,7 @@ abstract contract OfferSetup is OfferConfiguration {
         if (!_exists(abi.encodeCall(IDiamondProxy.getOfferConfig, (offerId)), OfferConfigNotFoundError.selector)) {
             _makeOfferConfig(params);
         }
-        OfferConfig memory stored = app.getOfferConfigV2(offerId);
+        OfferConfig memory stored = app.getOfferConfig(offerId);
         // A legacy offer read before `migrateOfferConfigs` has instance 0 stored under another
         // instance's ID, and its access byte may hold a legacy flow: a Worker offer reads as
         // Whitelisted + Instant. Its stored modes cannot be compared until it is migrated.
@@ -348,11 +347,10 @@ abstract contract OfferSetup is OfferConfiguration {
                     ),
             "Existing offer selects another Pricer; reset it with setOfferPricer"
         );
-        OfferConfigView memory existing = app.getOfferConfig(offerId);
         // Creation defaults to enabled. Execute creation + disabling in one atomic Safe batch.
         // Disable existing offers before changing references; enable only after references match.
-        if (!enabled && existing.enabled) _setOfferConfigEnabled(offerId, false);
-        if (!_matches(existing, params)) {
+        if (!enabled && stored.enabled) _setOfferConfigEnabled(offerId, false);
+        if (!_matches(stored, params)) {
             _diamondCall(
                 "updateOfferConfigReferences",
                 abi.encodeCall(
@@ -361,8 +359,8 @@ abstract contract OfferSetup is OfferConfiguration {
                 )
             );
         }
-        if (enabled && !existing.enabled) _setOfferConfigEnabled(offerId, true);
-        OfferConfigView memory offer = app.getOfferConfig(offerId);
+        if (enabled && !stored.enabled) _setOfferConfigEnabled(offerId, true);
+        OfferConfig memory offer = app.getOfferConfig(offerId);
         require(offer.enabled == enabled && _matches(offer, params), "Offer verification failed");
     }
 
@@ -385,12 +383,12 @@ abstract contract OfferSetup is OfferConfiguration {
         if (!_exists(abi.encodeCall(IDiamondProxy.getOfferConfig, (offerId)), OfferConfigNotFoundError.selector)) {
             return liveDecimals;
         }
-        uint8 storedDecimals = IDiamondProxy(diamond).getOfferConfigV2(offerId).tokenInDecimals;
+        uint8 storedDecimals = IDiamondProxy(diamond).getOfferConfig(offerId).tokenInDecimals;
         require(storedDecimals == liveDecimals, "Existing offer stored input decimals differ from the token's decimals");
         return storedDecimals;
     }
 
-    function _matches(OfferConfigView memory offer, MakeOfferConfigParams memory params) private pure returns (bool) {
+    function _matches(OfferConfig memory offer, MakeOfferConfigParams memory params) private pure returns (bool) {
         return offer.quoterId == params.quoterId && offer.feeConfigId == params.feeConfigId
             && offer.proceedsVaultId == params.proceedsVaultId && offer.liquidityVaultId == params.liquidityVaultId;
     }

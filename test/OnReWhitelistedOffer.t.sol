@@ -58,11 +58,10 @@ contract OnReWhitelistedOfferTest is OnReAppTestBase {
         emit OfferConfigModeSet(offerId, 11, OfferAccess.Whitelisted, OfferExecution.Instant);
         assertEq(_makeWhitelisted(address(usd), address(managedToken), 11), offerId);
 
-        OfferConfig memory offer = app.getOfferConfigV2(offerId);
+        OfferConfig memory offer = app.getOfferConfig(offerId);
         assertEq(uint8(offer.access), uint8(OfferAccess.Whitelisted));
         assertEq(uint8(offer.execution), uint8(OfferExecution.Instant));
         assertEq(offer.instanceId, 11);
-        assertEq(uint8(app.getOfferConfig(offerId).flow), uint8(OfferAccess.Whitelisted));
         assertEq(uint8(OfferAccess.Whitelisted), 2);
     }
 
@@ -72,7 +71,7 @@ contract OnReWhitelistedOfferTest is OnReAppTestBase {
         _make(address(managedToken), address(usd), 11, OfferAccess.Whitelisted, OfferExecution.Worker);
 
         vm.expectRevert(abi.encodeWithSelector(OfferConfigNotFoundError.selector, offerId));
-        app.getOfferConfigV2(offerId);
+        app.getOfferConfig(offerId);
         // The same instance is free for the supported mode.
         assertEq(
             _make(address(managedToken), address(usd), 11, OfferAccess.Whitelisted, OfferExecution.Instant), offerId

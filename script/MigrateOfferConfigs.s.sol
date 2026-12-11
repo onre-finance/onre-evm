@@ -23,7 +23,8 @@ contract MigrateOfferConfigs is OfferConfiguration {
         uint256 count;
         for (uint256 i; i < config.offers.length; ++i) {
             bytes32 offerId = _offerId(config.offers[i]);
-            // `getOfferConfig` and its not-found error predate the cut, so this works before it too.
+            // `getOfferConfig` (same selector) and its not-found error predate the cut, so this
+            // check works before it too.
             if (!_offerExists(offerId)) {
                 console.log("Skipped, not yet created:", config.offers[i].name);
                 continue;
@@ -42,9 +43,10 @@ contract MigrateOfferConfigs is OfferConfiguration {
             _diamondCallUnsimulated("migrateOfferConfigs", data);
         } else {
             _diamondCall("migrateOfferConfigs", data);
+            // The Diamond is cut here, so `getOfferConfig` returns the stored `OfferConfig`.
             for (uint256 i; i < count; ++i) {
                 require(
-                    IDiamondProxy(diamond).getOfferConfigV2(offerIds[i]).instanceId == instanceIds[i],
+                    IDiamondProxy(diamond).getOfferConfig(offerIds[i]).instanceId == instanceIds[i],
                     "Offer instance ID verification failed"
                 );
             }
@@ -52,6 +54,10 @@ contract MigrateOfferConfigs is OfferConfiguration {
         _printTxs();
     }
 
+    /// @dev Must not decode the result: before the cut `getOfferConfig` returns the legacy
+    /// twelve-word view under the same selector, shorter than the sixteen-word `OfferConfig`
+    /// that `IDiamondProxy` declares, so a typed call would revert. The existence check stays
+    /// a raw call and uses only success or the not-found error.
     function _offerExists(bytes32 offerId) private view returns (bool) {
         (bool ok, bytes memory result) = diamond.staticcall(abi.encodeCall(IDiamondProxy.getOfferConfig, (offerId)));
         if (ok) return true;

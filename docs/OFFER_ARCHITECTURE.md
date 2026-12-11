@@ -165,9 +165,8 @@ zero stops recording. Disabling the linked quoter stops offers priced by it, but
 a linked NAV offer keeps recording into it, so its pressure is current if it is
 re-enabled. Detach to stop recording.
 
-`getOfferConfigV2` returns the link as `pressureQuoterId`, as a fifteenth word
-at the end. Scripts built from this version expect that word, so they cannot
-decode the response of a Diamond that has not been upgraded yet.
+`getOfferConfig` returns the link as `pressureQuoterId`, the fifteenth word of
+the stored `OfferConfig`.
 
 An `OfferConfig` is identified by its directed pair and a boss-chosen
 `instanceId`, so a pair can hold any number of offers, for example two
@@ -206,7 +205,7 @@ creation through `MakeOfferConfigParams.pricerId` or later with
 The Pricer must exist, be enabled, and price the offer's managed token in USD.
 The same check runs on the offer's current Pricer whenever its other references
 are updated. Selecting emits `OfferPricerSet(offerConfigId, previous, new)`, and
-`getOfferConfigV2` returns the stored value as `pricerId`, a sixteenth word.
+`getOfferConfig` returns the stored value as `pricerId`, its sixteenth word.
 The stored `Pricer` and `getPricer` are unchanged: the instance is part of the
 Pricer ID and is recorded by `PricerInstanceCreated`.
 
@@ -295,23 +294,26 @@ and pays the offer's own fee config: the same fee and output as a permissioned
 offer with the same references. Solana's "charges only the base fee" means the
 same: its fee does not depend on access either.
 
-### Access in the legacy views and events
+### Access in reads and events
 
-`getOfferConfig`, `OfferConfigCreated`, and `OfferExecuted` keep their original
-shape: the `flow` word and its `uint8` encoding are where they were, so event
-topics and decoders are unchanged. That word now carries the offer's
-`OfferAccess`, not a three-way flow:
+`getOfferConfig` returns the stored `OfferConfig`, every field included:
+`instanceId`, `access`, `execution`, the references, `pressureQuoterId`, and
+`pricerId`. Its selector is the one the earlier twelve-word view had, but its
+return layout is different; `DEPLOYMENT.md` describes the switch.
 
-| Stored modes | Reported `flow` |
+`OfferConfigCreated` and `OfferExecuted` carry the offer's `OfferAccess` as
+`access` (indexed in `OfferExecuted`), in the position that held the legacy
+`flow` and with the same `uint8` encoding, so their topics are unchanged:
+
+| Stored modes | Emitted `access` |
 | --- | --- |
 | `Permissioned` + any execution | `0` (`Permissioned`) |
 | `Permissionless` + any execution | `1` (`Permissionless`) |
 | `Whitelisted` + `Instant` | `2` (`Whitelisted`) |
 
-`2` used to mean a worker offer. A worker offer now reports its access there.
-`getOfferConfigV2` returns the stored offer with `instanceId`, `access`, and
-`execution`, and `OfferConfigModeSet` carries the same three values when an offer
-is created or migrated.
+In the legacy `flow` field `2` meant a worker offer; `access` never carries the
+execution. `getOfferConfig` returns it, and `OfferConfigModeSet` carries
+`instanceId`, `access`, and `execution` when an offer is created or migrated.
 
 Permissioned and whitelisted execution transfers input from the user to the
 Diamond and output from the Diamond or mint directly to the user. Permissionless execution instead

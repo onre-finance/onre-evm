@@ -12,7 +12,6 @@ import {
     MakeOfferConfigParams,
     OfferAccess,
     OfferConfig,
-    OfferConfigView,
     OfferExecution,
     TakeOfferParams
 } from "../../src/types/OnReTypes.sol";
@@ -44,8 +43,26 @@ contract OnReOfferUpgradeForkTest is Test {
     address private trader = makeAddr("trader");
     bool private forked;
 
+    /// @dev The twelve-word shape the live, pre-cut `getOfferConfig` returns under the same
+    /// selector. The `IDiamondProxy` binding decodes the post-cut stored `OfferConfig` instead, so
+    /// reads that may run before the cut go through `_offerView`.
+    struct LegacyOfferConfigView {
+        address tokenIn;
+        uint8 access;
+        uint8 direction;
+        bytes32 quoterId;
+        bytes32 feeConfigId;
+        bytes32 proceedsVaultId;
+        bytes32 liquidityVaultId;
+        address tokenOut;
+        uint8 tokenOutDecimals;
+        uint8 tokenInDecimals;
+        bool enabled;
+        bool exists;
+    }
+
     struct Observation {
-        bytes offerView;
+        LegacyOfferConfigView offerView;
         bytes preview;
         bytes32[5] referenceSlots;
         bool tradeSucceeded;
@@ -67,7 +84,9 @@ contract OnReOfferUpgradeForkTest is Test {
         bytes32[] memory ids = _liveOffers();
         // Live offers may be paused; previews and trades need them enabled before and after alike.
         for (uint256 i; i < ids.length; ++i) {
-            if (!app.getOfferConfig(ids[i]).enabled) {
+            // Before the cut `getOfferConfig` still returns the legacy twelve-word view.
+            assertEq(_offerConfigLength(ids[i]), 12 * 32, "pre-cut getOfferConfig shape");
+            if (!_offerView(ids[i]).enabled) {
                 vm.prank(SAFE);
                 app.setOfferConfigEnabled(ids[i], true);
             }
@@ -90,7 +109,9 @@ contract OnReOfferUpgradeForkTest is Test {
         // Instant offers work between the cut and the migration; only the stored instance ID is missing.
         _assertSame(beforeUpgrade, _observe(ids), "after cut");
         for (uint256 i; i < ids.length; ++i) {
-            OfferConfig memory offer = app.getOfferConfigV2(ids[i]);
+            // Same selector, new layout: the stored `OfferConfig`, sixteen static words.
+            assertEq(_offerConfigLength(ids[i]), 16 * 32, "post-cut getOfferConfig shape");
+            OfferConfig memory offer = app.getOfferConfig(ids[i]);
             assertEq(offer.instanceId, 0);
             assertEq(
                 uint8(offer.access),
@@ -106,7 +127,7 @@ contract OnReOfferUpgradeForkTest is Test {
         assertEq(app.migrateOfferConfigs(ids), 3);
         _assertSame(beforeUpgrade, _observe(ids), "after migration");
         for (uint256 i; i < ids.length; ++i) {
-            OfferConfig memory offer = app.getOfferConfigV2(ids[i]);
+            OfferConfig memory offer = app.getOfferConfig(ids[i]);
             // A formerly permissionless offer is instance 1 of its pair and a permissioned one
             // instance 0, under the same ID.
             assertEq(offer.instanceId, _isPermissioned(ids[i]) ? 0 : 1);
@@ -130,7 +151,7 @@ contract OnReOfferUpgradeForkTest is Test {
     {
         assertEq(_pricerView(canonicalPricerId), pricerBefore, "canonical Pricer changed");
         for (uint256 i; i < ids.length; ++i) {
-            assertEq(app.getOfferConfigV2(ids[i]).pricerId, bytes32(0), "live offer has a Pricer selected");
+            assertEq(app.getOfferConfig(ids[i]).pricerId, bytes32(0), "live offer has a Pricer selected");
             assertEq(uint256(vm.load(DIAMOND, bytes32(_offerSlot(ids[i]) + 7))), 0, "pricerId slot not empty");
         }
         uint256 nav = app.currentPrice(canonicalPricerId);
@@ -154,7 +175,7 @@ contract OnReOfferUpgradeForkTest is Test {
             return;
         }
         _upgrade();
-        OfferConfigView memory live = app.getOfferConfig(USDC_TO_ONYC);
+        OfferConfig memory live = app.getOfferConfig(USDC_TO_ONYC);
 
         vm.prank(SAFE);
         bytes32 offerId = app.makeOfferConfig(
@@ -183,7 +204,7 @@ contract OnReOfferUpgradeForkTest is Test {
             return;
         }
         _upgrade();
-        OfferConfigView memory live = app.getOfferConfig(USDC_TO_ONYC);
+        OfferConfig memory live = app.getOfferConfig(USDC_TO_ONYC);
 
         vm.startPrank(SAFE);
         bytes32 offerId = app.makeOfferConfig(
@@ -211,11 +232,11 @@ contract OnReOfferUpgradeForkTest is Test {
         params.deadline = uint64(block.timestamp + 1 hours);
         vm.prank(trader);
         assertGt(app.takeOffer(params), 0);
-        assertEq(uint8(app.getOfferConfig(offerId).flow), uint8(OfferAccess.Whitelisted));
+        assertEq(uint8(app.getOfferConfig(offerId).access), uint8(OfferAccess.Whitelisted));
         // No live offer reads as Whitelisted, and none has a whitelist.
         bytes32[] memory ids = _liveOffers();
         for (uint256 i; i < ids.length; ++i) {
-            assertTrue(app.getOfferConfigV2(ids[i]).access != OfferAccess.Whitelisted);
+            assertTrue(app.getOfferConfig(ids[i]).access != OfferAccess.Whitelisted);
             assertFalse(app.isWhitelisted(ids[i], trader));
         }
     }
@@ -271,10 +292,11 @@ contract OnReOfferUpgradeForkTest is Test {
     function _observe(bytes32[] memory ids) private returns (Observation[] memory observations) {
         observations = new Observation[](ids.length);
         for (uint256 i; i < ids.length; ++i) {
-            OfferConfigView memory offer = app.getOfferConfig(ids[i]);
-            uint256 amount = 1_000 * 10 ** offer.tokenInDecimals;
             Observation memory observation = observations[i];
-            (, observation.offerView) = DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.getOfferConfig, (ids[i])));
+            // Runs before and after the cut, so it reads the offer in either layout.
+            LegacyOfferConfigView memory offer = _offerView(ids[i]);
+            observation.offerView = offer;
+            uint256 amount = 1_000 * 10 ** offer.tokenInDecimals;
             (, observation.preview) =
                 DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.previewExecution, (ids[i], amount)));
             for (uint256 slot = 1; slot <= 5; ++slot) {
@@ -292,6 +314,37 @@ contract OnReOfferUpgradeForkTest is Test {
                 DIAMOND.call(abi.encodeCall(IDiamondProxy.takeOffer, (params)));
             vm.revertToState(snapshot);
         }
+    }
+
+    function _offerConfigLength(bytes32 id) private view returns (uint256) {
+        (bool ok, bytes memory data) = DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.getOfferConfig, (id)));
+        assertTrue(ok, "getOfferConfig reverted");
+        return data.length;
+    }
+
+    /// @dev Reads `getOfferConfig` raw and decodes the layout the Diamond returns: the legacy
+    /// twelve-word view before the cut, or the stored `OfferConfig` after it, reduced to the
+    /// legacy fields so both can be compared.
+    function _offerView(bytes32 id) private view returns (LegacyOfferConfigView memory offer) {
+        (bool ok, bytes memory data) = DIAMOND.staticcall(abi.encodeCall(IDiamondProxy.getOfferConfig, (id)));
+        assertTrue(ok, "getOfferConfig reverted");
+        if (data.length == 12 * 32) return abi.decode(data, (LegacyOfferConfigView));
+        assertEq(data.length, 16 * 32, "unknown getOfferConfig shape");
+        OfferConfig memory stored = abi.decode(data, (OfferConfig));
+        offer = LegacyOfferConfigView({
+            tokenIn: stored.tokenIn,
+            access: uint8(stored.access),
+            direction: uint8(stored.direction),
+            quoterId: stored.quoterId,
+            feeConfigId: stored.feeConfigId,
+            proceedsVaultId: stored.proceedsVaultId,
+            liquidityVaultId: stored.liquidityVaultId,
+            tokenOut: stored.tokenOut,
+            tokenOutDecimals: stored.tokenOutDecimals,
+            tokenInDecimals: stored.tokenInDecimals,
+            enabled: stored.enabled,
+            exists: stored.exists
+        });
     }
 
     /// @dev The managed token is minted by the Diamond, its minter; the asset is dealt.
@@ -314,7 +367,12 @@ contract OnReOfferUpgradeForkTest is Test {
 
     function _assertSame(Observation[] memory expected, Observation[] memory actual, string memory stage) private pure {
         for (uint256 i; i < expected.length; ++i) {
-            assertEq(actual[i].offerView, expected[i].offerView, string.concat("getOfferConfig changed ", stage));
+            // The return layout changes at the cut; the fields both layouts carry must not.
+            assertEq(
+                abi.encode(actual[i].offerView),
+                abi.encode(expected[i].offerView),
+                string.concat("getOfferConfig changed ", stage)
+            );
             assertEq(actual[i].preview, expected[i].preview, string.concat("previewExecution changed ", stage));
             assertEq(
                 actual[i].tradeSucceeded, expected[i].tradeSucceeded, string.concat("takeOffer outcome changed ", stage)

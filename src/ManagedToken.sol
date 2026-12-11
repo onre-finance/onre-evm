@@ -34,6 +34,11 @@ contract ManagedToken is Initializable, IManagedToken, ERC20Upgradeable, AccessC
     uint256 public maxSupply;
     uint256 public maxMintAmount;
 
+    // The single account allowed to upgrade this proxy; `hasRole(UPGRADER_ROLE, ·)` answers from it.
+    // Zero only on a proxy upgraded from an earlier implementation until `migrateUpgrader` runs.
+    address private _upgrader;
+    address private _pendingUpgrader;
+
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         _disableInitializers();
@@ -50,7 +55,7 @@ contract ManagedToken is Initializable, IManagedToken, ERC20Upgradeable, AccessC
         _decimals = params.decimals;
         _ccipAdmin = params.ccipAdmin;
         _grantRole(DEFAULT_ADMIN_ROLE, params.admin);
-        _grantRole(UPGRADER_ROLE, params.admin);
+        _setUpgrader(params.admin);
         _initializeKillSwitchController(params.killSwitchController);
 
         uint256 initialMintersLength = params.initialMinters.length;
@@ -62,6 +67,101 @@ contract ManagedToken is Initializable, IManagedToken, ERC20Upgradeable, AccessC
         for (uint256 i = 0; i < initialBurnersLength; ++i) {
             _addBurner(params.initialBurners[i]);
         }
+    }
+
+    /// @notice Installs the single upgrader on a proxy upgraded from an implementation where
+    /// `UPGRADER_ROLE` was an ordinary role. Pass it as the data of that `upgradeToAndCall`.
+    /// @dev The caller, who must hold an old role entry, becomes the upgrader; from then on only
+    /// the slot authorizes. `otherHolders`, the other old holders from the token's `RoleGranted` /
+    /// `RoleRevoked` history, only has its entries cleared so the role events read correctly: an
+    /// address without one is skipped, and an entry left in place authorizes nothing. Runs at
+    /// most once per proxy, and never on a proxy initialized by this implementation. No transfer
+    /// can be pending while the slot is zero, since only the upgrader can start one. If a proxy
+    /// was upgraded without this call, any old holder can still make it directly and become the
+    /// upgrader, which is the recovery path.
+    function migrateUpgrader(address[] calldata otherHolders) external reinitializer(2) {
+        if (_upgrader != address(0)) revert NoChangeError();
+        // With the slot still zero, `hasRole` reads the old role entries.
+        _checkRole(UPGRADER_ROLE);
+
+        uint256 length = otherHolders.length;
+        for (uint256 i = 0; i < length; ++i) {
+            address holder = otherHolders[i];
+            if (holder != msg.sender) _revokeRole(UPGRADER_ROLE, holder);
+        }
+        _upgrader = msg.sender;
+        emit UpgraderTransferred(address(0), msg.sender);
+    }
+
+    /// @notice The single account allowed to upgrade this proxy; it alone holds `UPGRADER_ROLE`.
+    function upgrader() external view returns (address) {
+        return _upgrader;
+    }
+
+    function pendingUpgrader() external view returns (address) {
+        return _pendingUpgrader;
+    }
+
+    /// @notice Starts handing the upgrader over; only the current upgrader may call it, and
+    /// `newUpgrader` becomes the upgrader only once it calls `acceptUpgraderTransfer`.
+    /// Replaces any pending transfer. The token admin has no say over it.
+    function beginUpgraderTransfer(address newUpgrader) external onlyUpgrader {
+        if (newUpgrader == address(0)) revert ZeroAddressError();
+        address currentUpgrader = _upgrader;
+        address previousPendingUpgrader = _pendingUpgrader;
+        if (newUpgrader == currentUpgrader || newUpgrader == previousPendingUpgrader) revert NoChangeError();
+
+        if (previousPendingUpgrader != address(0)) {
+            emit UpgraderTransferCancelled(currentUpgrader, previousPendingUpgrader);
+        }
+        _pendingUpgrader = newUpgrader;
+        emit UpgraderTransferStarted(currentUpgrader, newUpgrader);
+    }
+
+    function cancelUpgraderTransfer() external onlyUpgrader {
+        address cancelledPendingUpgrader = _pendingUpgrader;
+        if (cancelledPendingUpgrader == address(0)) revert NoChangeError();
+
+        _pendingUpgrader = address(0);
+        emit UpgraderTransferCancelled(_upgrader, cancelledPendingUpgrader);
+    }
+
+    function acceptUpgraderTransfer() external {
+        address newUpgrader = _pendingUpgrader;
+        if (msg.sender != newUpgrader) revert NotPendingUpgraderError(msg.sender);
+
+        _pendingUpgrader = address(0);
+        _setUpgrader(newUpgrader);
+    }
+
+    /// @notice For `UPGRADER_ROLE`, true for `upgrader()` alone, whatever the role entries say; on
+    /// a proxy upgraded from an earlier implementation and not yet migrated, the slot is zero and
+    /// the old entries still answer. `getRoleAdmin(UPGRADER_ROLE)` still reports
+    /// `DEFAULT_ADMIN_ROLE`, but the token admin can neither grant, revoke nor take it over.
+    function hasRole(bytes32 role, address account) public view override returns (bool) {
+        if (role == UPGRADER_ROLE) {
+            address currentUpgrader = _upgrader;
+            if (currentUpgrader != address(0)) return account == currentUpgrader;
+        }
+        return super.hasRole(role, account);
+    }
+
+    /// @dev `UPGRADER_ROLE` changes only through the upgrader transfer.
+    function grantRole(bytes32 role, address account) public override {
+        if (role == UPGRADER_ROLE) revert UpgraderRoleManagedSeparatelyError();
+        super.grantRole(role, account);
+    }
+
+    /// @dev `UPGRADER_ROLE` changes only through the upgrader transfer.
+    function revokeRole(bytes32 role, address account) public override {
+        if (role == UPGRADER_ROLE) revert UpgraderRoleManagedSeparatelyError();
+        super.revokeRole(role, account);
+    }
+
+    /// @dev The upgrader cannot renounce: it can only be handed over.
+    function renounceRole(bytes32 role, address callerConfirmation) public override {
+        if (role == UPGRADER_ROLE) revert UpgraderRoleManagedSeparatelyError();
+        super.renounceRole(role, callerConfirmation);
     }
 
     function decimals() public view override returns (uint8) {
@@ -223,8 +323,25 @@ contract ManagedToken is Initializable, IManagedToken, ERC20Upgradeable, AccessC
         _;
     }
 
+    /// @dev Authority comes from the upgrader slot; the role entry only mirrors it.
+    modifier onlyUpgrader() {
+        if (msg.sender != _upgrader) revert AccessControlUnauthorizedAccount(msg.sender, UPGRADER_ROLE);
+        _;
+    }
+
     // solhint-disable-next-line no-empty-blocks
-    function _authorizeUpgrade(address) internal override onlyRole(UPGRADER_ROLE) {}
+    function _authorizeUpgrade(address) internal override onlyUpgrader {}
+
+    /// @dev Moves the upgrader slot and its role entry together. The slot is cleared while the
+    /// entries move so that `_revokeRole` and `_grantRole`, which consult `hasRole`, see the entries.
+    function _setUpgrader(address newUpgrader) private {
+        address previousUpgrader = _upgrader;
+        _upgrader = address(0);
+        _revokeRole(UPGRADER_ROLE, previousUpgrader);
+        _grantRole(UPGRADER_ROLE, newUpgrader);
+        _upgrader = newUpgrader;
+        emit UpgraderTransferred(previousUpgrader, newUpgrader);
+    }
 
     function _initializeKillSwitchController(address controller) private {
         if (controller.code.length == 0) revert InvalidKillSwitchControllerError(controller);

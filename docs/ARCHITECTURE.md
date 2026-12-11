@@ -220,11 +220,29 @@ settlement account is boss-configured, pre-approves the Diamond for every
 supported token, and retains no balance after a successful transaction.
 
 Managed-token instances are independent `ERC1967Proxy` contracts using the UUPS
-upgrade mechanism implemented by `ManagedToken`. Each token administrator holds
-that proxy's `UPGRADER_ROLE`, so one token can move to a new implementation
-without changing any other token. Each proxy also keeps independent metadata,
-decimals, balances, operational roles, CCIP administration, and Buffer
-configuration.
+upgrade mechanism implemented by `ManagedToken`. Each proxy has exactly one
+upgrader, so one token can move to a new implementation without changing any
+other token. Each proxy also keeps independent metadata, decimals, balances,
+operational roles, CCIP administration, and Buffer configuration.
+
+A token's upgrader works like the Diamond's. `initialize` makes the token
+administrator the upgrader, stored in its own slot (`upgrader()`). Authority
+comes from that slot alone: `_authorizeUpgrade` checks it, and
+`hasRole(UPGRADER_ROLE, account)` answers `account == upgrader()`, so a pending
+upgrader or a stale role entry holds nothing; the entries are kept in step only
+so the role events read correctly. As on the Diamond, a stale entry left by a
+migration can hide a `RoleGranted`, so indexers should follow the token's
+`Upgrader…` events or read `upgrader()`. The upgrader hands over with `beginUpgraderTransfer(newUpgrader)` (and
+`cancelUpgraderTransfer()`), and the new upgrader calls `acceptUpgraderTransfer()`;
+acceptance moves the role entry and emits `UpgraderTransferred`. The token's
+`DEFAULT_ADMIN_ROLE` keeps every other role, but `grantRole`, `revokeRole` and
+`renounceRole` reject `UPGRADER_ROLE` with `UpgraderRoleManagedSeparatelyError`,
+so the token administrator has no say over the upgrader once it is set;
+`getRoleAdmin(UPGRADER_ROLE)` still reports `DEFAULT_ADMIN_ROLE`, but only
+nominally. There is no recovery: a lost upgrader key freezes that token's code. Tokens deployed while
+`UPGRADER_ROLE` was an ordinary role are migrated by an upgrade that calls
+`migrateUpgrader`; see "Migrating a managed token to the single upgrader" in
+[`docs/DEPLOYMENT.md`](DEPLOYMENT.md).
 
 Each token has admin-configurable `maxSupply` and `maxMintAmount` limits through
 `setMintLimits`, in token base units; both default to zero (disabled). The token
@@ -239,7 +257,7 @@ registers the token, appends it to the Diamond's deployment registry, and emits
 `ManagedTokenDeployed`. The application boss supplies a previously deployed and
 validated implementation address for each deployment; the Diamond does not keep
 an implementation template. Each existing proxy is upgraded independently by
-its token administrator. Externally deployed compatible tokens can still be
+its upgrader. Externally deployed compatible tokens can still be
 registered, but are not reported as Diamond-deployed tokens.
 
 All minted supply is circulating unless governance explicitly registers an

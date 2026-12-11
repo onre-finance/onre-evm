@@ -445,7 +445,11 @@ Settlement updates and disabling an offer emit no calls when already applied.
 Token deployment accepts metadata and the implementation's CREATE2 salt as arguments;
 choose an unused salt. It prints the implementation deployment and Diamond token
 creation calls for the configured admin Safe. The simulated token address depends
-on the Diamond nonce when the batch executes.
+on the Diamond nonce when the batch executes. The Safe becomes the token
+administrator and the token's single upgrader; the script checks `upgrader()`.
+To hand the upgrader to the upgrade timelock afterwards, the Safe calls
+`beginUpgraderTransfer(timelock)` on the token and the timelock calls
+`acceptUpgraderTransfer()`.
 
 ## Base Sepolia BUFFER initialization
 
@@ -556,11 +560,86 @@ registers the token, records it in the Diamond's deployment registry, and emits
 `ManagedTokenDeployed`. No per-token proxy bytecode, initializer transaction,
 role-grant transaction, or registration transaction is required.
 
-Each managed token upgrades independently. Its token administrator calls
-`upgradeToAndCall(newImplementation, data)` on that token proxy. Other managed
-tokens remain on their current implementations. For a later factory deployment,
-the application boss supplies whichever verified implementation that new proxy
-should use directly to `deployManagedToken`.
+Each managed token upgrades independently. Its single upgrader, `upgrader()`,
+calls `upgradeToAndCall(newImplementation, data)` on that token proxy; the token
+administrator becomes the upgrader at initialization, and later hand-overs go
+through `beginUpgraderTransfer` by the current upgrader and
+`acceptUpgraderTransfer` by the new one. The token administrator cannot grant,
+revoke or take over the token's `UPGRADER_ROLE`. Other managed tokens remain on
+their current implementations. For a later factory deployment, the application
+boss supplies whichever verified implementation that new proxy should use
+directly to `deployManagedToken`. The factory accepts any implementation that
+passes its checks, including one built before the single upgrader; such a token
+starts without `upgrader()` and is migrated as below.
+
+### Migrating a managed token to the single upgrader
+
+A token deployed before the single upgrader has `UPGRADER_ROLE` as an ordinary
+role, granted to its token administrator at initialization and possibly to other
+accounts since, and no `upgrader()` slot. Its upgrade to the current
+`ManagedToken` must call `migrateUpgrader(otherHolders)` in the same
+`upgradeToAndCall`, which makes the account executing the upgrade (an old
+holder) the single upgrader. From then on only that slot authorizes an upgrade or
+a transfer, and `hasRole(UPGRADER_ROLE, ·)` answers from it.
+`script/MigrateManagedTokenUpgrader.s.sol` builds that upgrade:
+
+1. Choose the executor. On mainnet ONyc's only holder is the boss Safe
+   (`0xbD590530dC8AD7427a526Bd071e4f3B6047B605E`), which is also its token
+   administrator; it can hand the upgrader to the upgrade timelock afterwards.
+   The timelock can be the executor instead if the token administrator grants it
+   the old role first; the script adds that grant to the Safe batch if the
+   executor lacks it (the Safe must then be the token administrator).
+2. List the other current holders from the token's history: all `RoleGranted`
+   logs (topic
+   `0x2f8788117e7eff1d82e926ec794901d17c78024a50270940304540a733656f0d`) whose
+   `role` is the token's `keccak256("UPGRADER_ROLE")`
+   (`0x189ab7a9244df0848122154315af71fe140f3db0fe014031783b0946b8c9d2e3`), kept if
+   `hasRole` still reports them. The list is housekeeping, not security: the
+   migration revokes those entries so `RoleRevoked` records the end of each old
+   holder, but a holder left out keeps only a stale entry that `hasRole` ignores
+   and that authorizes nothing. A listed address without an entry is skipped, so
+   a holder renouncing while the upgrade is queued cannot block it. As on the
+   Diamond, follow the `Upgrader…` events, not `RoleGranted`, for who holds it.
+3. Run the script with the token, the executor, the list and a CREATE2 salt for
+   the implementation (reusing a salt reuses an implementation already deployed
+   there, so several tokens can share it):
+
+   ```bash
+   ONRE_ENV=ethereum-mainnet-live forge script script/MigrateManagedTokenUpgrader.s.sol \
+     --sig "run(address,address,address[],bytes32)" <token> <executor> "[<holder>,...]" <salt> \
+     --rpc-url "$ETH_MAINNET_RPC_URL"
+   ```
+
+   It records the Safe transactions (the implementation deployment if needed and
+   the grant if needed), simulates the upgrade as the executor, verifies that the
+   executor is `upgrader()` with nothing pending and that no listed address
+   holds the role, and prints `upgradeToAndCall` for the executor. With a
+   timelock as executor, schedule and execute that call through the timelock.
+4. Execute the Safe transactions, then the upgrade.
+
+`migrateUpgrader` is a version-2 reinitializer: it runs once per proxy, reverts
+on a token initialized with the single upgrader, and reverts on the
+implementation itself. It also reverts with `NoChangeError` when an upgrader is
+already set.
+
+**Always use the atomic `upgradeToAndCall(implementation, migrateUpgrader(...))`.**
+A token upgraded to the current implementation without the call has no upgrader:
+nobody can upgrade it, the token administrator can no longer grant the role, and
+the slot is zero, so the old role entries still decide `hasRole`. In that state
+any account that still holds an old entry can call `migrateUpgrader(otherHolders)`
+directly and become the sole upgrader, and nobody else can; once the slot is set,
+nobody can call it again. That is the recovery path: the old holders already had
+full upgrade power, so it gives them nothing new, but the first of them to call
+it wins. Run the script as usual for such a token: it detects the state and
+prints the direct `migrateUpgrader` call for the executor, which must already
+hold an old entry.
+
+`test/ManagedTokenUpgraderMigration.t.sol` runs the migration on a proxy built
+from the previous token code. `test/fork/ManagedTokenUpgraderFork.t.sol` runs the
+script on the live ONyc token, executed by the Safe, with the holder list read
+from its `RoleGranted` logs since its deployment (block 26,234,364; see the fork
+rehearsal above for the RPC the logs need), checks that every existing storage
+slot, balance and role is unchanged, and hands the upgrader to a timelock.
 
 For an externally deployed compatible token, its token administrator must call
 `grantMintAndBurnRoles(diamond)` and the application boss must call

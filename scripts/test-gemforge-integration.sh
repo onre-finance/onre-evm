@@ -202,6 +202,9 @@ assert_eq "6" "$(call "$managed_token" 'decimals()(uint8)')" "managed-token deci
 assert_eq "true" "$(call "$managed_token" 'isMinter(address)(bool)' "$diamond")" "diamond mint authority"
 assert_eq "true" "$(call "$managed_token" 'isBurner(address)(bool)' "$diamond")" "diamond burn authority"
 assert_eq "true" "$(call "$diamond" 'isManagedTokenDeployed(address)(bool)' "$managed_token")" "deployment registry"
+assert_address_eq "$BOSS" "$(call "$managed_token" 'upgrader()(address)')" "managed-token upgrader"
+token_upgrader_role="$(call "$managed_token" 'UPGRADER_ROLE()(bytes32)')"
+assert_reverts "token admin grants UPGRADER_ROLE" "$BOSS_KEY" "$managed_token" 'grantRole(bytes32,address)' "$token_upgrader_role" "$ADMIN"
 
 send_as_boss \
   "$diamond" \
@@ -219,6 +222,8 @@ second_managed_token="$(call "$diamond" 'deployedManagedTokenAt(uint256)(address
 
 managed_token_v2_implementation="$(deploy_contract test/integration/ManagedTokenV2.sol:ManagedTokenV2)"
 [[ "$managed_token_v2_implementation" == 0x* ]] || fail "ManagedToken V2 implementation deployment failed"
+assert_reverts "non-upgrader upgrades a managed token" "$NEXT_UPGRADER_KEY" \
+  "$managed_token" 'upgradeToAndCall(address,bytes)' "$managed_token_v2_implementation" '0x'
 send_as_boss "$managed_token" 'upgradeToAndCall(address,bytes)' "$managed_token_v2_implementation" '0x'
 assert_address_eq \
   "$managed_token_v2_implementation" \

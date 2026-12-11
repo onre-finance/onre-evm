@@ -79,7 +79,9 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         assertEq(_offerSlot(permissionlessOfferId, 1), navPermissionlessQuoterId);
         assertEq(_offerSlot(permissionlessOfferId, 2), feeConfigId);
         assertEq(_offerSlot(permissionlessOfferId, 3), proceedsVaultId);
-        assertEq(_offerSlot(permissionlessOfferId, 4), liquidityVaultId);
+        // Slot 4 held the single liquidity vault and now holds the source vault: a sell's, as before.
+        assertEq(_offerSlot(workerOfferId, 4), liquidityVaultId);
+        assertEq(_offerSlot(permissionlessOfferId, 4), bytes32(0));
         // Slot 5: tokenOut, tokenOutDecimals, tokenInDecimals, enabled, exists.
         assertEq(
             _offerSlot(permissionlessOfferId, 5),
@@ -88,6 +90,9 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
                     | uint256(1) << 184
             )
         );
+        // Appended after pressureQuoterId (6) and pricerId (7): the destination vault.
+        assertEq(_offerSlot(permissionlessOfferId, 8), liquidityVaultId);
+        assertEq(_offerSlot(workerOfferId, 8), bytes32(0));
     }
 
     function test_UserFacingSelectorsAreStable() public view {
@@ -101,7 +106,7 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
 
     function test_GetOfferConfigReturnsTheStoredOfferConfig() public view {
         // Same selector as the legacy twelve-word view, but the layout is now the stored struct:
-        // sixteen static words, with instanceId and execution between direction and quoterId.
+        // seventeen static words, with instanceId and execution between direction and quoterId.
         _assertOfferConfigWords(
             permissionedOfferId,
             address(usd),
@@ -183,7 +188,7 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
     ) private view {
         (bool ok, bytes memory data) = address(app).staticcall(abi.encodeWithSelector(0x87982501, offerId));
         assertTrue(ok);
-        assertEq(data.length, 16 * 32);
+        assertEq(data.length, 17 * 32);
         bool isBuy = tokenOut == address(managedToken);
         assertEq(_word(data, 0), uint256(uint160(tokenIn)));
         assertEq(_word(data, 1), uint8(access));
@@ -193,7 +198,8 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         assertEq(bytes32(_word(data, 5)), quoterId);
         assertEq(bytes32(_word(data, 6)), feeConfigId);
         assertEq(bytes32(_word(data, 7)), proceedsVaultId);
-        assertEq(bytes32(_word(data, 8)), liquidityVaultId);
+        // Source vault: the sell's liquidity vault. A buy keeps its liquidity vault as destination.
+        assertEq(bytes32(_word(data, 8)), isBuy ? bytes32(0) : liquidityVaultId);
         assertEq(_word(data, 9), uint256(uint160(tokenOut)));
         assertEq(_word(data, 10), isBuy ? 9 : 6);
         assertEq(_word(data, 11), isBuy ? 6 : 9);
@@ -201,6 +207,7 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         assertEq(_word(data, 13), 1); // exists
         assertEq(_word(data, 14), 0); // pressureQuoterId
         assertEq(_word(data, 15), 0); // pricerId
+        assertEq(bytes32(_word(data, 16)), isBuy ? liquidityVaultId : bytes32(0)); // destinationVaultId
         // The typed getter decodes the same bytes.
         assertEq(keccak256(abi.encode(app.getOfferConfig(offerId))), keccak256(data));
     }

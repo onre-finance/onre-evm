@@ -96,7 +96,8 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
                 quoterId: navQuoterId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: bytes32(0),
+                sourceVaultId: bytes32(0),
+                destinationVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );
@@ -158,7 +159,8 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
                 quoterId: navPermissionlessQuoterId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: bytes32(0),
+                sourceVaultId: bytes32(0),
+                destinationVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );

@@ -170,7 +170,9 @@ OfferConfigs for that pair.
 Managed tokens are not pre-minted. The token administrator grants the Diamond
 mint and burn authority. Successful `AssetToManaged` settlement mints the quoted
 output for the user, while `ManagedToAsset` settlement burns the net
-managed-token input before releasing asset liquidity. Permissioned and worker
+managed-token input before releasing asset liquidity. An offer with a source
+vault pays a buy from that vault's managed-token inventory instead, and one with a
+destination vault keeps a sell's input there instead of burning it. Permissioned and worker
 settlement is direct.
 Permissionless settlement routes input as user to settlement account to Diamond,
 then routes output as Diamond or mint to settlement account to user. The

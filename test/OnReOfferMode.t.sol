@@ -43,7 +43,8 @@ contract OnReOfferModeTest is OnReAppTestBase {
                 quoterId: navPermissionlessQuoterId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: bytes32(0),
+                sourceVaultId: bytes32(0),
+                destinationVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );
@@ -200,7 +201,8 @@ contract OnReOfferModeTest is OnReAppTestBase {
                 quoterId: quoterId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: liquidityVaultId,
+                sourceVaultId: _isRegisteredManagedToken(tokenIn) ? liquidityVaultId : bytes32(0),
+                destinationVaultId: _isRegisteredManagedToken(tokenIn) ? bytes32(0) : liquidityVaultId,
                 pricerId: bytes32(0)
             })
         );

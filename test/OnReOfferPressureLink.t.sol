@@ -32,7 +32,8 @@ contract OnReOfferPressureLinkTest is OnReAppTestBase {
                 quoterId: propAmmId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: liquidityVaultId,
+                sourceVaultId: liquidityVaultId,
+                destinationVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );
@@ -122,7 +123,7 @@ contract OnReOfferPressureLinkTest is OnReAppTestBase {
         vm.expectRevert(pairError);
         app.setOfferPressureQuoter(buyOfferId, swappedId);
         vm.expectRevert(pairError);
-        app.updateOfferConfigReferences(buyOfferId, swappedId, feeConfigId, proceedsVaultId, liquidityVaultId);
+        app.updateOfferConfigReferences(buyOfferId, swappedId, feeConfigId, proceedsVaultId, bytes32(0));
     }
 
     function test_PropAmmQuotedOfferMayOnlyNameItsOwnQuoter() public {

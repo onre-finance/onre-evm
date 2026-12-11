@@ -117,7 +117,7 @@ contract OnReOfferPricerTest is OnReAppTestBase {
         bytes32 refillVault = app.createConfigurableVault(ConfigurableVaultKind.Liquidity, 1, vaultDestination, 1_000);
         // A share of 10,000 fills the whole deficit before proceeds.
         app.setLiquidityVaultSettings(refillVault, 10_000, 0);
-        app.updateOfferConfigReferences(selectedBuyOfferId, navQuoterId, feeConfigId, proceedsVaultId, refillVault);
+        app.setOfferDestinationVault(selectedBuyOfferId, refillVault);
 
         // 10% of a 1,000 token supply is 100 USD at the canonical $1; at the offer's $2 it would
         // be 200 USD and take the whole payment.
@@ -328,7 +328,8 @@ contract OnReOfferPricerTest is OnReAppTestBase {
             quoterId: navQuoterId,
             feeConfigId: feeConfigId,
             proceedsVaultId: proceedsVaultId,
-            liquidityVaultId: bytes32(0),
+            sourceVaultId: bytes32(0),
+            destinationVaultId: bytes32(0),
             pricerId: offerPricerId
         });
     }

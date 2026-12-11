@@ -73,23 +73,23 @@ event OfferConfigCreated(
     bytes32 quoterId,
     bytes32 feeConfigId,
     bytes32 proceedsVaultId,
-    bytes32 liquidityVaultId
+    bytes32 sourceVaultId
 );
 /// @dev Emitted next to `OfferConfigCreated`, which does not carry the instance ID or execution.
 event OfferConfigModeSet(
     bytes32 indexed offerConfigId, uint64 instanceId, OfferAccess access, OfferExecution execution
 );
 event OfferConfigReferencesUpdated(
-    bytes32 indexed offerConfigId,
-    bytes32 quoterId,
-    bytes32 feeConfigId,
-    bytes32 proceedsVaultId,
-    bytes32 liquidityVaultId
+    bytes32 indexed offerConfigId, bytes32 quoterId, bytes32 feeConfigId, bytes32 proceedsVaultId, bytes32 sourceVaultId
 );
 event OfferConfigEnabledSet(bytes32 indexed offerConfigId, bool enabled);
 event OfferPressureQuoterSet(bytes32 indexed offerConfigId, bytes32 previousPressureQuoterId, bytes32 pressureQuoterId);
 /// @dev Zero means the managed token's canonical USD Pricer.
 event OfferPricerSet(bytes32 indexed offerConfigId, bytes32 previousPricerId, bytes32 pricerId);
+/// @dev Zero means no destination: a sell burns its net managed input.
+event OfferDestinationVaultSet(
+    bytes32 indexed offerConfigId, bytes32 previousDestinationVaultId, bytes32 destinationVaultId
+);
 /// @dev `account` can now take the Whitelisted offer.
 event OfferWhitelistEntryAdded(bytes32 indexed offerConfigId, address indexed account);
 /// @dev `account` can no longer take the Whitelisted offer.

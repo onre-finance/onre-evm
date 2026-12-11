@@ -51,8 +51,13 @@ configuration references; contract IDs are still derived by `OnReIds`.
   boss calls `removeFromWhitelist`. Other access modes reject the key. The older `flow` key
   is still accepted on its own and means the offer created before instance IDs:
   `permissioned` is instance 0, `permissionless` instance 1, and `worker` instance 2,
-  with `worker` being permissionless. `liquidityVault: "none"` encodes
-  a zero liquidity-vault reference. Sells require a named liquidity-kind vault.
+  with `worker` being permissionless. `sourceVault` and `destinationVault` name the
+  offer's output and input custody, liquidity-kind vaults, `"none"` when absent; one
+  of them may be omitted and then reads `"none"`. Sells require a source. Setup sets
+  the destination with `setOfferDestinationVault` when an existing offer's differs.
+  The older `liquidityVault` key is still accepted on its own with its old meaning:
+  a sell's source, or a buy's destination. Giving it with either new key is an error.
+  See "Source and destination custody" in `OFFER_ARCHITECTURE.md`.
   Each offer requires an explicit `enabled` boolean; setup reconciles that state on-chain.
 
 A named pricer reference must match the offer's managed token and its canonical
@@ -167,10 +172,11 @@ mistake as a whitelisted instant offer; after the migration it is permissionless
 worker again and its open requests can be filled.
 
 `getOfferConfig(bytes32)` keeps its selector, `0x87982501`, but returns a
-different layout after the cut: the stored `OfferConfig`, sixteen static words,
+different layout after the cut: the stored `OfferConfig`, seventeen static words,
 instead of the twelve-word view. `instanceId` and `execution` now follow
-`direction`, so every later field moves, and `pressureQuoterId` and `pricerId`
-are appended. A client still on the old ABI either fails to decode the result
+`direction`, so every later field moves, the former `liquidityVaultId` is named
+`sourceVaultId`, and `pressureQuoterId`, `pricerId` and `destinationVaultId` are
+appended. A client still on the old ABI either fails to decode the result
 after the cut or gets wrong values, depending on how strict its decoder is (for
 example, the old layout expects the booleans `enabled` and `exists` in words where
 the new layout carries other fields), so it must not be relied on either way. A
@@ -200,6 +206,26 @@ The cut also adds `addToWhitelist`, `removeFromWhitelist`, and `isWhitelisted`.
 The whitelist is a new mapping appended at the end of the application storage, so
 no existing state moves and no initializer is needed.
 
+The cut splits each offer's liquidity vault into a source and a destination vault
+(see "Source and destination custody" in `OFFER_ARCHITECTURE.md`). The old slot
+becomes the source vault, which is right for every sell. A buy that named a
+liquidity vault for refills would instead pay its output from that vault's
+managed-token inventory and, with none, revert every trade. Therefore:
+
+- Before the cut, read every deployed buy offer on chain and check that its
+  liquidity vault is zero. For any that is not, add two calls to the cut's Safe
+  batch, after `diamondCut`: `updateOfferConfigReferences` with its current
+  references and a zero last argument, which clears the source, then
+  `setOfferDestinationVault(offerConfigId, oldVault)`. Ethereum mainnet has no such
+  offer; the fork rehearsal asserts it.
+- Discard and rebuild any Safe transaction prepared before the cut that calls
+  `updateOfferConfigReferences` (selector `0x937e47d8`, unchanged) on a buy offer
+  with a nonzero last argument: that argument now sets the source vault. Rebuild
+  prepared `makeOfferConfig` calls too: the parameter struct gained
+  `destinationVaultId`, so the selector of this version is `0xae7cfefa`, where the
+  version before custody had `0x1dc58eb8`. The new setter is
+  `setOfferDestinationVault` (`0x31768c6a`).
+
 `test/fork/OnReOfferUpgradeFork.t.sol` rehearses both steps against the live
 mainnet Diamond when `ETH_MAINNET_RPC_URL` is set, and checks that the live offers
 return the same views, previews, and trade outputs afterwards.
@@ -223,8 +249,9 @@ USDG base units (the example is 10,000 USDG with six decimals):
 ONRE_ENV=ethereum-mainnet-live forge script script/DepositLiquidityVault.s.sol --sig "run(string,uint256)" "onyc-to-usdg-prop" 10000000000 --rpc-url "$ETH_MAINNET_RPC_URL"
 ```
 
-The deposit script reads that offer's asset token and named liquidity vault,
-checks the live offer's vault reference, requires the admin Safe to already hold
+The deposit script reads that offer's asset token and the liquidity vault that
+holds it (a sell's source, or a buy's destination), checks the live offer's vault
+reference, requires the admin Safe to already hold
 the funds, and prints any needed approval followed by the deposit call. It does
 not mint tokens, and funding is separate from offer creation.
 

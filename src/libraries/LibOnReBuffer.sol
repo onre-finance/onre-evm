@@ -168,6 +168,16 @@ library LibOnReBuffer {
         emit BufferSupplyChangeRecorded(managedToken, isMint, amount, oldPreviousSupply, newPreviousSupply);
     }
 
+    /// @dev Settles BUFFER for a fill that moves managed tokens without minting or burning them,
+    /// as the supply-change callback would for a change of zero, at the point the mint or burn
+    /// would have run. Like the callback, it acts only while this Diamond is the token's Buffer
+    /// controller and then requires the BUFFER. The supply does not change, so the baseline
+    /// moves by the accrual's own mint only, which the token checks against its mint limits.
+    function _accrueForTransferFill(address managedToken) internal {
+        if (IManagedToken(managedToken).bufferController() != address(this)) return;
+        _accrue(managedToken, _requireBuffer(managedToken));
+    }
+
     function _burnForNavIncrease(address managedToken, uint256 assetAdjustmentAmount)
         internal
         returns (uint256 burnAmount)

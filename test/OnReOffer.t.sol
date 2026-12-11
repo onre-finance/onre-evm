@@ -35,13 +35,11 @@ contract OnReOfferTest is OnReAppTestBase {
 
     function test_OfferReferencesAcceptEitherNavQuoterForAnyAccess() public {
         app.updateOfferConfigReferences(
-            permissionedOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId
+            permissionedOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, bytes32(0)
         );
         assertEq(app.getOfferConfig(permissionedOfferId).quoterId, navPermissionlessQuoterId);
 
-        app.updateOfferConfigReferences(
-            permissionlessOfferId, navQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId
-        );
+        app.updateOfferConfigReferences(permissionlessOfferId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0));
         assertEq(app.getOfferConfig(permissionlessOfferId).quoterId, navQuoterId);
     }
 
@@ -234,9 +232,7 @@ contract OnReOfferTest is OnReAppTestBase {
         );
 
         vm.expectRevert(NoChangeError.selector);
-        app.updateOfferConfigReferences(
-            permissionedOfferId, navQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId
-        );
+        app.updateOfferConfigReferences(permissionedOfferId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0));
 
         vm.expectRevert(NoChangeError.selector);
         app.setOfferConfigEnabled(permissionedOfferId, true);

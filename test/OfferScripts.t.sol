@@ -208,7 +208,7 @@ contract PreCutOfferViewFacet {
             quoterId: offer.quoterId,
             feeConfigId: offer.feeConfigId,
             proceedsVaultId: offer.proceedsVaultId,
-            liquidityVaultId: offer.liquidityVaultId,
+            liquidityVaultId: offer.sourceVaultId,
             tokenOut: offer.tokenOut,
             tokenOutDecimals: offer.tokenOutDecimals,
             tokenInDecimals: offer.tokenInDecimals,
@@ -312,6 +312,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "none",
+                    "none",
                     true,
                     new address[](0)
                 )
@@ -331,6 +332,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "none",
+                    "none",
                     true,
                     new address[](0)
                 )
@@ -346,8 +348,10 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         assertEq(a.proceedsVaultId, b.proceedsVaultId);
         assertEq(a.feeConfigId, b.feeConfigId);
         assertEq(a.quoterId, b.quoterId);
-        assertEq(a.liquidityVaultId, bytes32(0));
-        assertEq(b.liquidityVaultId, bytes32(0));
+        assertEq(a.sourceVaultId, bytes32(0));
+        assertEq(b.sourceVaultId, bytes32(0));
+        assertEq(a.destinationVaultId, bytes32(0));
+        assertEq(b.destinationVaultId, bytes32(0));
         assertEq(uint8(a.access), uint8(OfferAccess.Permissionless));
         assertEq(uint8(b.access), uint8(OfferAccess.Permissionless));
         Pricer memory pricer = app.getPricer(OnReIds._usdPricerId(address(managed)));
@@ -456,7 +460,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         setupScript.run();
         config.offers[0].enabled = false;
         config.offers[1].enabled = false;
-        config.offers[1].liquidityVault = "liquidity";
+        config.offers[1].destinationVault = "liquidity";
         config.vaults
             .push(
                 OfferConfiguration.VaultDefinition(
@@ -473,16 +477,22 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
             setupScript.transactionData(2),
             abi.encodeCall(IDiamondProxy.setOfferConfigEnabled, (_offer(address(usdg)), false))
         );
-        assertEq(bytes4(setupScript.transactionData(3)), IDiamondProxy.updateOfferConfigReferences.selector);
+        assertEq(bytes4(setupScript.transactionData(3)), IDiamondProxy.setOfferDestinationVault.selector);
         assertFalse(app.getOfferConfig(_offer(address(usdg))).enabled);
         // Further reference updates work without temporarily re-enabling the disabled offer.
-        config.offers[1].liquidityVault = "none";
+        config.offers[1].destinationVault = "none";
+        config.offers[1].sourceVault = "liquidity";
         setupScript.configure(environment, config);
         setupScript.run();
-        assertEq(setupScript.transactionCount(), 1);
+        assertEq(setupScript.transactionCount(), 2);
         assertEq(bytes4(setupScript.transactionData(0)), IDiamondProxy.updateOfferConfigReferences.selector);
+        assertEq(bytes4(setupScript.transactionData(1)), IDiamondProxy.setOfferDestinationVault.selector);
         assertFalse(app.getOfferConfig(_offer(address(usdg))).enabled);
-        assertEq(app.getOfferConfig(_offer(address(usdg))).liquidityVaultId, bytes32(0));
+        assertEq(app.getOfferConfig(_offer(address(usdg))).destinationVaultId, bytes32(0));
+        assertEq(
+            app.getOfferConfig(_offer(address(usdg))).sourceVaultId,
+            OnReIds._configurableVaultId(ConfigurableVaultKind.Liquidity, 0)
+        );
     }
 
     function test_ExistingPricingMismatchIsNotSilentlyChanged() public {
@@ -500,8 +510,10 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         bytes32 offerId = _offer(address(usdc));
         OfferConfig memory offer = app.getOfferConfig(offerId);
         app.updateOfferConfigReferences(offerId, offer.quoterId, offer.feeConfigId, offer.proceedsVaultId, vault);
+        app.setOfferDestinationVault(offerId, vault);
         setupScript.run();
-        assertEq(app.getOfferConfig(offerId).liquidityVaultId, bytes32(0));
+        assertEq(app.getOfferConfig(offerId).sourceVaultId, bytes32(0));
+        assertEq(app.getOfferConfig(offerId).destinationVaultId, bytes32(0));
     }
 
     function test_MissingUsdGSettlementApprovalRollsBackTake() public {
@@ -628,6 +640,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "none",
+                    "none",
                     true,
                     new address[](0)
                 )
@@ -647,6 +660,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "liquidity",
+                    "none",
                     true,
                     new address[](0)
                 )
@@ -662,9 +676,9 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         assertEq(uint8(app.getOfferConfig(worker).execution), uint8(OfferExecution.Worker));
         assertEq(app.getOfferConfig(worker).tokenIn, address(managed));
         assertEq(
-            app.getOfferConfig(worker).liquidityVaultId,
-            OnReIds._configurableVaultId(ConfigurableVaultKind.Liquidity, 0)
+            app.getOfferConfig(worker).sourceVaultId, OnReIds._configurableVaultId(ConfigurableVaultKind.Liquidity, 0)
         );
+        assertEq(app.getOfferConfig(worker).destinationVaultId, bytes32(0));
         assertTrue(app.getOfferConfig(_offer(address(usdc))).enabled);
     }
 
@@ -794,11 +808,14 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
             assertEq(uint8(parsed.offers[i].execution), uint8(OfferExecution.Instant));
             assertEq(parsed.offers[i].instanceId, 1);
             if (parsed.offers[i].direction == OfferDirection.AssetToManaged) {
-                assertEq(parsed.offers[i].liquidityVault, "none");
+                assertEq(parsed.offers[i].sourceVault, "none");
+                assertEq(parsed.offers[i].destinationVault, "none");
                 buys++;
             } else {
                 assertEq(parsed.offers[i].name, "onyc-to-usdg-prop");
-                assertEq(parsed.offers[i].liquidityVault, "usdg-liquidity");
+                // The legacy `liquidityVault` key names a sell's source.
+                assertEq(parsed.offers[i].sourceVault, "usdg-liquidity");
+                assertEq(parsed.offers[i].destinationVault, "none");
                 assertEq(parsed.offers[i].feeConfig, "usdg-prop-fee");
                 assertEq(parsed.offers[i].quoter, "usdg-prop-amm");
                 sells++;
@@ -835,6 +852,20 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         assertEq(usdg.totalSupply(), 0);
     }
 
+    function test_DepositRefusesABuyWithOnlyASourceVault() public {
+        config.vaults
+            .push(
+                OfferConfiguration.VaultDefinition(
+                    "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 0, 0, 0, address(0)
+                )
+            );
+        config.offers[1].sourceVault = "liquidity";
+        DepositScriptHarness deposit = new DepositScriptHarness();
+        deposit.configure(environment, config);
+        vm.expectRevert("Buy offer has no destination vault; stock a source vault with depositConfigurableVault");
+        deposit.run("usdg-to-onyc", 5e6);
+    }
+
     function test_CompatibilityScriptSelectionUsesOfferDefinitions() public {
         _addNavQuoter();
         config.offers
@@ -851,6 +882,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "nav",
                     "buy-fee",
                     "proceeds",
+                    "none",
                     "none",
                     true,
                     new address[](0)
@@ -874,7 +906,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 0, 0, 0, address(0)
                 )
             );
-        config.offers[1].liquidityVault = "liquidity";
+        config.offers[1].destinationVault = "liquidity";
     }
 
     function test_SetupAppliesLiquidityVaultSettingsAndRerunDoesNothing() public {
@@ -884,7 +916,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 1_000, 3_000, 500, address(0)
                 )
             );
-        config.offers[1].liquidityVault = "liquidity";
+        config.offers[1].destinationVault = "liquidity";
         setupScript.configure(environment, config);
         setupScript.run();
         ConfigurableVault memory vault =
@@ -1048,6 +1080,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "liquidity",
+                    "none",
                     true,
                     new address[](0)
                 )
@@ -1145,6 +1178,64 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         assertEq(offer.instanceId, 2);
         assertEq(uint8(offer.access), uint8(OfferAccess.Permissionless));
         assertEq(uint8(offer.execution), uint8(OfferExecution.Worker));
+    }
+
+    function test_ParserMapsTheLegacyLiquidityVaultByDirection() public {
+        OfferConfigurationHarness reader = new OfferConfigurationHarness();
+        // A buy's liquidity vault was where its refill went: its destination.
+        OfferConfiguration.OfferDefinition memory offer =
+            reader.parse(_custodyJson("assetToManaged", '"liquidityVault":"pool"')).offers[0];
+        assertEq(offer.sourceVault, "none");
+        assertEq(offer.destinationVault, "pool");
+        // A sell's liquidity vault was where its output came from: its source.
+        offer = reader.parse(_custodyJson("managedToAsset", '"liquidityVault":"pool"')).offers[0];
+        assertEq(offer.sourceVault, "pool");
+        assertEq(offer.destinationVault, "none");
+    }
+
+    function test_ParserReadsSourceAndDestinationVaults() public {
+        OfferConfigurationHarness reader = new OfferConfigurationHarness();
+        OfferConfiguration.OfferDefinition memory offer =
+            reader.parse(_custodyJson("managedToAsset", '"sourceVault":"out","destinationVault":"in"')).offers[0];
+        assertEq(offer.sourceVault, "out");
+        assertEq(offer.destinationVault, "in");
+        offer = reader.parse(_custodyJson("assetToManaged", '"destinationVault":"in"')).offers[0];
+        assertEq(offer.sourceVault, "none");
+        assertEq(offer.destinationVault, "in");
+        offer = reader.parse(_custodyJson("assetToManaged", '"sourceVault":"out"')).offers[0];
+        assertEq(offer.sourceVault, "out");
+        assertEq(offer.destinationVault, "none");
+    }
+
+    function test_ParserRejectsMixedOrMissingCustodyKeys() public {
+        OfferConfigurationHarness reader = new OfferConfigurationHarness();
+        vm.expectRevert("Use either liquidityVault or sourceVault and destinationVault");
+        reader.parse(_custodyJson("managedToAsset", '"liquidityVault":"pool","sourceVault":"pool"'));
+        vm.expectRevert("Use either liquidityVault or sourceVault and destinationVault");
+        reader.parse(_custodyJson("assetToManaged", '"liquidityVault":"pool","destinationVault":"pool"'));
+        vm.expectRevert("Offer custody vaults not set");
+        reader.parse(_custodyJson("assetToManaged", '"comment":"no custody keys"'));
+    }
+
+    function test_SetupCreatesAnOfferWithItsDestinationAndRerunDoesNothing() public {
+        config.vaults
+            .push(
+                OfferConfiguration.VaultDefinition(
+                    "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 0, 0, 0, address(0)
+                )
+            );
+        config.offers[1].destinationVault = "liquidity";
+        setupScript.configure(environment, config);
+        setupScript.run();
+        for (uint256 i; i < setupScript.transactionCount(); ++i) {
+            // Creation sets the destination; no separate call is needed.
+            assertTrue(bytes4(setupScript.transactionData(i)) != IDiamondProxy.setOfferDestinationVault.selector);
+        }
+        OfferConfig memory offer = app.getOfferConfig(_offer(address(usdg)));
+        assertEq(offer.sourceVaultId, bytes32(0));
+        assertEq(offer.destinationVaultId, OnReIds._configurableVaultId(ConfigurableVaultKind.Liquidity, 0));
+        setupScript.run();
+        assertEq(setupScript.transactionCount(), 0);
     }
 
     function test_ParserRejectsAmbiguousOrIncompleteOfferModes() public {
@@ -1257,7 +1348,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                 quoterId: live.quoterId,
                 feeConfigId: live.feeConfigId,
                 proceedsVaultId: live.proceedsVaultId,
-                liquidityVaultId: bytes32(0),
+                sourceVaultId: bytes32(0),
+                destinationVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );
@@ -1322,6 +1414,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "none",
+                    "none",
                     true,
                     new address[](0)
                 )
@@ -1360,6 +1453,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "nav-permissionless",
                     "buy-fee",
                     "proceeds",
+                    "none",
                     "none",
                     true,
                     new address[](0)
@@ -1400,7 +1494,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
             functionSelectors: replaced
         });
         IDiamondCut(address(app)).diamondCut(cut, address(0), "");
-        // Shorter than the sixteen-word `OfferConfig` the typed binding decodes.
+        // Shorter than the seventeen-word `OfferConfig` the typed binding decodes.
         assertEq(_preCutOfferView(_offer(address(usdc))).length, 12 * 32);
     }
 
@@ -1496,6 +1590,17 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
             '{"pricers":{},"quoters":{},"vaults":{},"feeConfigs":{},"offers":{"offer":{"managedToken":"0x0000000000000000000000000000000000000001","assetToken":"0x0000000000000000000000000000000000000002","direction":"assetToManaged",',
             mode,
             ',"pricer":"p","quoter":"q","feeConfig":"f","proceedsVault":"v","liquidityVault":"none","enabled":true}}}'
+        );
+    }
+
+    /// @dev One offer with the given direction; `custody` replaces the vault keys.
+    function _custodyJson(string memory direction, string memory custody) private pure returns (string memory) {
+        return string.concat(
+            '{"pricers":{},"quoters":{},"vaults":{},"feeConfigs":{},"offers":{"offer":{"managedToken":"0x0000000000000000000000000000000000000001","assetToken":"0x0000000000000000000000000000000000000002","direction":"',
+            direction,
+            '","instanceId":1,"access":"permissionless","execution":"instant","pricer":"p","quoter":"q","feeConfig":"f","proceedsVault":"v",',
+            custody,
+            ',"enabled":true}}}'
         );
     }
 

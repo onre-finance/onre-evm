@@ -40,11 +40,16 @@ contract OnReOfferFacet {
         bytes32 quoterId,
         bytes32 feeConfigId,
         bytes32 proceedsVaultId,
-        bytes32 liquidityVaultId
+        bytes32 sourceVaultId
     ) external {
         LibOnReOfferConfig._updateOfferConfigReferences(
-            offerConfigId, quoterId, feeConfigId, proceedsVaultId, liquidityVaultId
+            offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId
         );
+    }
+
+    /// @notice Sets the Liquidity vault that takes custody of the offer's input; zero clears it.
+    function setOfferDestinationVault(bytes32 offerConfigId, bytes32 destinationVaultId) external {
+        LibOnReOfferConfig._setOfferDestinationVault(offerConfigId, destinationVaultId);
     }
 
     /// @notice Links an offer to the Prop AMM quoter that records its volume; zero detaches.

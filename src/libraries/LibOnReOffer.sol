@@ -3,6 +3,7 @@ pragma solidity 0.8.35;
 
 import {LibOnReStorage} from "../diamond/LibOnReStorage.sol";
 import {
+    InsufficientLiquidityError,
     InvalidAmountError,
     InvalidApprovalError,
     InvalidOfferDirectionError,
@@ -26,6 +27,7 @@ import {
     TakeOfferParams
 } from "../types/OnReTypes.sol";
 import {LibOnReApproval} from "./LibOnReApproval.sol";
+import {LibOnReBuffer} from "./LibOnReBuffer.sol";
 import {LibOnReFeeConfig} from "./LibOnReFeeConfig.sol";
 import {LibOnReMarketStats} from "./LibOnReMarketStats.sol";
 import {LibOnReQuoter} from "./LibOnReQuoter.sol";
@@ -72,6 +74,7 @@ library LibOnReOffer {
         uint256 netInputAmount = grossInputAmount - feeAmount;
         if (netInputAmount == 0) revert InvalidAmountError();
         QuoteResult memory quoteResult = LibOnReQuoter._quote(offer, netInputAmount);
+        _requireSourceInventory(offer, quoteResult.amountOut);
 
         accounting = ExecutionAccounting({
             price: quoteResult.price,
@@ -168,21 +171,38 @@ library LibOnReOffer {
         );
     }
 
+    /// @dev The refill share goes to the destination vault and the rest to proceeds. The output is
+    /// paid from the source vault's managed inventory when one is set, never minted as a fallback;
+    /// BUFFER then settles where the mint would have settled it.
     function _settleAssetToManaged(OfferConfig storage offer, address recipient, ExecutionAccounting memory accounting)
         private
     {
         accounting.liquidityRefillAmount = _calculateLiquidityRefill(offer, accounting.netInputAmount);
         accounting.proceedsAmount = accounting.netInputAmount - accounting.liquidityRefillAmount;
-        LibOnReVault._accrue(offer.liquidityVaultId, offer.tokenIn, accounting.liquidityRefillAmount);
+        LibOnReVault._accrue(offer.destinationVaultId, offer.tokenIn, accounting.liquidityRefillAmount);
         LibOnReVault._accrue(offer.proceedsVaultId, offer.tokenIn, accounting.proceedsAmount);
-        IManagedToken(offer.tokenOut).mint(recipient, accounting.amountOut);
+        bytes32 sourceVaultId = offer.sourceVaultId;
+        if (sourceVaultId == bytes32(0)) {
+            IManagedToken(offer.tokenOut).mint(recipient, accounting.amountOut);
+        } else {
+            LibOnReBuffer._accrueForTransferFill(offer.tokenOut);
+            LibOnReVault._consumeLiquidity(sourceVaultId, offer.tokenOut, recipient, accounting.amountOut);
+        }
     }
 
+    /// @dev With a destination vault the net managed input is kept there instead of burned, and
+    /// BUFFER settles where the burn would have settled it.
     function _settleManagedToAsset(OfferConfig storage offer, address recipient, ExecutionAccounting memory accounting)
         private
     {
-        IManagedToken(offer.tokenIn).burn(accounting.netInputAmount);
-        LibOnReVault._consumeLiquidity(offer.liquidityVaultId, offer.tokenOut, recipient, accounting.amountOut);
+        bytes32 destinationVaultId = offer.destinationVaultId;
+        if (destinationVaultId == bytes32(0)) {
+            IManagedToken(offer.tokenIn).burn(accounting.netInputAmount);
+        } else {
+            LibOnReBuffer._accrueForTransferFill(offer.tokenIn);
+            LibOnReVault._accrue(destinationVaultId, offer.tokenIn, accounting.netInputAmount);
+        }
+        LibOnReVault._consumeLiquidity(offer.sourceVaultId, offer.tokenOut, recipient, accounting.amountOut);
     }
 
     function _calculateLiquidityRefill(OfferConfig storage offer, uint256 netInputAmount)
@@ -190,9 +210,9 @@ library LibOnReOffer {
         view
         returns (uint256)
     {
-        if (offer.liquidityVaultId == bytes32(0) || netInputAmount == 0) return 0;
-        ConfigurableVault storage liquidityVault =
-            LibOnReStorage._appStorage().configurableVaults[offer.liquidityVaultId];
+        bytes32 destinationVaultId = offer.destinationVaultId;
+        if (destinationVaultId == bytes32(0) || netInputAmount == 0) return 0;
+        ConfigurableVault storage liquidityVault = LibOnReStorage._appStorage().configurableVaults[destinationVaultId];
         uint16 refillShareBps = liquidityVault.refillShareBps;
         if (liquidityVault.refillTargetBps == 0 || refillShareBps == 0) return 0;
 
@@ -204,9 +224,21 @@ library LibOnReOffer {
             MAX_BASIS_POINTS,
             offer.tokenInDecimals,
             LibOnReStorage._appStorage().managedTokenConfigs[managedToken].decimals,
-            LibOnReVault._balance(offer.liquidityVaultId, offer.tokenIn),
+            LibOnReVault._balance(destinationVaultId, offer.tokenIn),
             Math.mulDiv(netInputAmount, refillShareBps, MAX_BASIS_POINTS)
         );
+    }
+
+    /// @dev A buy paid from its source vault is previewed against that vault's inventory, so a
+    /// quote it cannot pay is refused before settlement; the debit checks again. Buys without a
+    /// source mint, and sells keep their existing checks.
+    function _requireSourceInventory(OfferConfig storage offer, uint256 amountOut) private view {
+        bytes32 sourceVaultId = offer.sourceVaultId;
+        if (offer.direction != OfferDirection.AssetToManaged || sourceVaultId == bytes32(0)) return;
+        uint256 availableAmount = LibOnReVault._balance(sourceVaultId, offer.tokenOut);
+        if (availableAmount < amountOut) {
+            revert InsufficientLiquidityError(sourceVaultId, offer.tokenOut, availableAmount, amountOut);
+        }
     }
 
     function _requirePermissionlessSettlementAccount(address user) private view returns (address account) {

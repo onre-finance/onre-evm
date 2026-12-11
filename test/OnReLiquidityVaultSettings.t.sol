@@ -21,9 +21,7 @@ contract OnReLiquidityVaultSettingsTest is OnReAppTestBase {
         // 1,000 tokens at $1 make a $1,000 TVL; a 10% refill target is 100 USD.
         managedToken.mint(address(this), 1_000e9);
         refillVault = app.createConfigurableVault(ConfigurableVaultKind.Liquidity, 1, vaultDestination, 1_000);
-        app.updateOfferConfigReferences(
-            permissionlessOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, refillVault
-        );
+        app.setOfferDestinationVault(permissionlessOfferId, refillVault);
     }
 
     function test_SettingsAreStoredEmittedAndReturned() public {
@@ -117,7 +115,8 @@ contract OnReLiquidityVaultSettingsTest is OnReAppTestBase {
                 quoterId: navQuoterId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: refillVault,
+                sourceVaultId: bytes32(0),
+                destinationVaultId: refillVault,
                 pricerId: bytes32(0)
             })
         );
@@ -189,7 +188,8 @@ contract OnReLiquidityVaultSettingsTest is OnReAppTestBase {
                 quoterId: propAmmId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: refillVault,
+                sourceVaultId: refillVault,
+                destinationVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );

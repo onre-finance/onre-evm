@@ -55,7 +55,7 @@ contract MigrateOfferConfigs is OfferConfiguration {
     }
 
     /// @dev Must not decode the result: before the cut `getOfferConfig` returns the legacy
-    /// twelve-word view under the same selector, shorter than the sixteen-word `OfferConfig`
+    /// twelve-word view under the same selector, shorter than the seventeen-word `OfferConfig`
     /// that `IDiamondProxy` declares, so a typed call would revert. The existence check stays
     /// a raw call and uses only success or the not-found error.
     function _offerExists(bytes32 offerId) private view returns (bool) {

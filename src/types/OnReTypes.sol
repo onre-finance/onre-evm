@@ -107,6 +107,8 @@ struct PropAmmConfig {
     uint16 curvePegHaircutBps;
 }
 
+/// @dev Stored per quoter ID. Values are in asset base units. Existing states must keep their slot
+/// layout: only append new fields after `assetToken`.
 struct PropAmmState {
     uint256 currentSellValueStable;
     uint256 currentBuyValueStable;
@@ -116,6 +118,12 @@ struct PropAmmState {
     uint64 epochStart;
     uint32 currentSellTradeCount;
     address assetToken;
+    /// @dev Buy cadence count of the stored epoch. Packed into the free bytes of the `assetToken`
+    /// slot, so states stored before it read zero.
+    uint32 currentBuyTradeCount;
+    /// @dev Net buys of the previous epoch, decaying like `previousNetSellValueStable`. Appended in
+    /// a new slot, so states stored before it read zero.
+    uint256 previousNetBuyValueStable;
 }
 
 struct FeeConfig {

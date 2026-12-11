@@ -297,6 +297,13 @@ library LibOnReOfferConfig {
         if (offer.direction == OfferDirection.ManagedToAsset && sourceVaultId == bytes32(0)) {
             revert LiquidityVaultRequiredError(offerConfigId);
         }
+        // A Prop AMM buy prices its curve against its destination's asset balance.
+        if (
+            offer.direction == OfferDirection.AssetToManaged && quoter.kind == QuoterKind.PropAmm
+                && destinationVaultId == bytes32(0)
+        ) {
+            revert LiquidityVaultRequiredError(offerConfigId);
+        }
         _validateHaircutVault(offerConfigId, offer, quoter, destinationVaultId, haircutVaultId);
 
         offer.quoterId = quoterId;

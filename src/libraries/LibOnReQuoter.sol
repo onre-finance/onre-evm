@@ -171,11 +171,15 @@ library LibOnReQuoter {
         returns (QuoteResult memory)
     {
         uint256 rawAmountOut = _quoteByDirection(offer, netInputAmount, price);
-        if (offer.direction == OfferDirection.AssetToManaged) return _quoteResult(price, rawAmountOut);
+        PropAmmState storage state = LibOnReStorage._appStorage().propAmmStates[offer.quoterId];
+        if (offer.direction == OfferDirection.AssetToManaged) {
+            // A buy stored before buys were priced on the curve may have no destination to price
+            // against: it keeps its NAV quote until the admin gives it one. No other buy lacks one.
+            if (offer.destinationVaultId == bytes32(0)) return _quoteResult(price, rawAmountOut);
+            return _quoteResult(price, LibOnRePropAmm._quote(state, offer, netInputAmount, rawAmountOut));
+        }
         if (offer.direction == OfferDirection.ManagedToAsset) {
-            PropAmmState storage state = LibOnReStorage._appStorage().propAmmStates[offer.quoterId];
-            uint256 amountOut = LibOnRePropAmm._quoteSell(state, offer, rawAmountOut);
-            return _quoteResult(price, amountOut);
+            return _quoteResult(price, LibOnRePropAmm._quote(state, offer, rawAmountOut, rawAmountOut));
         }
         revert InvalidOfferDirectionError();
     }
@@ -186,7 +190,7 @@ library LibOnReQuoter {
     }
 
     /// @dev The NAV output for `netInputAmount` at `price`: a NAV quote, and the raw output a Prop AMM
-    /// sell's curve reduces.
+    /// curve reduces.
     function _quoteByDirection(OfferConfig storage offer, uint256 netInputAmount, uint256 price)
         internal
         view

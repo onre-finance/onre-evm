@@ -113,6 +113,61 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         assertEq(_offerSlot(propAmmSellId, 9), haircutVaultId);
     }
 
+    /// @dev Live Prop AMM trackers keep their first six slots; the buy count packs into the free
+    /// bytes after `assetToken` and the previous net buys take a new seventh slot.
+    function test_PropAmmStateStorageLayoutIsStable() public {
+        PropAmmConfig memory config = _basePropAmmTestConfig();
+        config.epochDurationSeconds = 100;
+        bytes32 propAmmId = _createConfiguredPropAmm(0, config);
+        app.updateFeeConfig(feeConfigId, 0, 0, feeVaultId);
+        app.updateOfferConfigReferences(
+            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId, bytes32(0)
+        );
+        bytes32 sellOfferId = _makeOffer(
+            address(managedToken), address(usd), OfferFlow.Permissionless, propAmmId, feeConfigId, liquidityVaultId
+        );
+        _depositLiquidity(10_000_000);
+        managedToken.mint(user, 1_100_000_000);
+        _fundAndApproveUsd(user, 3_001_000);
+        vm.startPrank(user);
+        managedToken.approve(address(app), 1_100_000_000);
+        app.takeOffer(_takeOfferParams(sellOfferId, 1_000_000_000));
+        app.takeOffer(_takeOfferParams(permissionlessOfferId, 3_000_000));
+        // The next epoch carries 2 USD of net buys and starts a count in each direction.
+        vm.warp(101);
+        app.takeOffer(_takeOfferParams(permissionlessOfferId, 1_000));
+        app.takeOffer(_takeOfferParams(sellOfferId, 100_000_000));
+        vm.stopPrank();
+
+        assertEq(_propAmmSlot(propAmmId, 0), bytes32(uint256(100_000))); // currentSellValueStable
+        assertEq(_propAmmSlot(propAmmId, 1), bytes32(uint256(1_000))); // currentBuyValueStable
+        assertEq(_propAmmSlot(propAmmId, 2), bytes32(0)); // previousNetSellValueStable
+        assertEq(
+            _propAmmSlot(propAmmId, 3),
+            bytes32(
+                uint256(100) | uint256(25_000) << 64 | uint256(20) << 96 | uint256(10_000) << 128 | uint256(20_000)
+                    << 160 | uint256(700) << 192
+            )
+        );
+        assertEq(
+            _propAmmSlot(propAmmId, 4),
+            bytes32(uint256(uint160(address(managedToken))) | uint256(101) << 160 | uint256(1) << 224)
+        );
+        assertEq(_propAmmSlot(propAmmId, 5), bytes32(uint256(uint160(address(usd))) | uint256(1) << 160));
+        assertEq(_propAmmSlot(propAmmId, 6), bytes32(uint256(2_000_000))); // previousNetBuyValueStable
+
+        // `getPropAmmState` keeps its selector and returns the stored struct: fifteen static words,
+        // the two new fields last.
+        (bool ok, bytes memory data) =
+            address(app).staticcall(abi.encodeWithSelector(app.getPropAmmState.selector, propAmmId));
+        assertTrue(ok);
+        assertEq(app.getPropAmmState.selector, bytes4(0xfb955a85));
+        assertEq(data.length, 15 * 32);
+        assertEq(_word(data, 12), uint256(uint160(address(usd)))); // assetToken
+        assertEq(_word(data, 13), 1); // currentBuyTradeCount
+        assertEq(_word(data, 14), 2_000_000); // previousNetBuyValueStable
+    }
+
     function test_UserFacingSelectorsAreStable() public view {
         assertEq(app.takeOffer.selector, bytes4(0x2b337c21));
         assertEq(app.previewExecution.selector, bytes4(0xceaf1761));
@@ -263,6 +318,12 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
     /// @dev The original derivation, restated here so the pin does not depend on `OnReIds`.
     function _legacyOfferId(address tokenIn, address tokenOut, OfferFlow flow) private pure returns (bytes32) {
         return keccak256(abi.encode(keccak256("onre.offer_config"), tokenIn, tokenOut, flow));
+    }
+
+    /// @dev `propAmmStates` is the thirteenth member of `LibOnReStorage.AppStorage`.
+    function _propAmmSlot(bytes32 quoterId, uint256 offset) private view returns (bytes32) {
+        uint256 mappingSlot = uint256(APP_STORAGE_LOCATION) + 12;
+        return vm.load(address(app), bytes32(uint256(keccak256(abi.encode(quoterId, mappingSlot))) + offset));
     }
 
     function _offerSlot(bytes32 offerId, uint256 offset) private view returns (bytes32) {

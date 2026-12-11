@@ -148,13 +148,16 @@ A `PropAmm` proprietary automated market maker instance is immutably bound to on
 asset and one managed token.
 Multiple instances may use the same pair while keeping independent curve
 configuration and rolling pressure. The asset-to-managed and managed-to-asset
-`OfferConfig`s may reference the same instance, which makes buys
-relieve the sell pressure accumulated by that instance.
+`OfferConfig`s may reference the same instance; its curve then prices both, and
+each direction's volume relieves the pressure the other has accumulated (see
+"Prop AMM pricing" below).
 
 A NAV-quoted offer can also feed an instance without being priced by it. The boss
 links it with `setOfferPressureQuoter(offerConfigId, pressureQuoterId)`; zero
 detaches. The offer still trades at NAV, and each execution records its volume
-in the linked instance: the net input for a buy, the NAV output for a sell. The
+in the linked instance as a curve-priced trade of its direction would: the net
+input for a buy, the NAV output for a sell, and one trade toward that direction's
+cadence count. The
 link must be a Prop AMM quoter bound to the offer's pair. An offer quoted by a
 Prop AMM always records into that quoter, so it can only name that same quoter,
 and a linked NAV offer must be detached before it is switched to a different
@@ -248,9 +251,22 @@ as circulating supply and TVL under the default policy: the Diamond cannot be an
 excluded-supply address without also excluding the BUFFER reserve. That supply
 feeds the refill targets and the Prop AMM hard-wall targets.
 
-Prop AMM-quoted buys are still priced at NAV and do not need a destination; on
-Solana a Prop AMM buy needs one as its curve liquidity, which arrives here with
-the symmetric curve.
+A Prop AMM-quoted buy needs a destination, as on Solana: its curve prices against
+the destination's balance of the asset (see "Prop AMM pricing"). Creating one
+without a destination, giving it a Prop AMM quoter without one, or clearing its
+destination reverts with `LiquidityVaultRequiredError(offerConfigId)`. A source
+does not replace it. NAV buys, linked to a Prop AMM tracker or not, need none.
+
+A Prop AMM buy stored before buys were priced on the curve may have no
+destination. It keeps trading as it did: at NAV, recording its net input as buy
+volume, which relieves sell pressure as before. It also counts toward the new buy
+cadence count, exactly as a NAV buy linked to the instance does; that count only
+affects curve-priced buys. Execution never requires the destination; only creation
+and reference updates do, so the first `updateOfferConfigReferences` on such an
+offer must name a destination even when it changes another reference. That call
+moves it onto the curve. A Prop AMM buy stored with a destination is priced on the
+curve from the cut on. Mainnet has neither kind; the upgrade rehearsal rejects a
+live one with a destination and logs any live one without.
 
 ## Haircut vault: burning only the paid share
 
@@ -341,9 +357,9 @@ against a whitelist, so such an offer could not be used. Solana rejects it the s
 | `Permissioned` | `Worker` | `createFulfillmentRequestWithApproval` | valid approver signature for the caller, checked at creation |
 | `Permissionless` | `Worker` | `createFulfillmentRequest` | none |
 
-A `PropAmm` quoter must be bound to the offer's pair. It returns the NAV result
-for buys. For sells it applies the configured liquidity, pressure, curve, and
-cadence dampening after the NAV result.
+A `PropAmm` quoter must be bound to the offer's pair. In both directions it
+applies the configured liquidity, pressure, curve, and cadence dampening after
+the NAV result.
 
 `takeOffer` loads the access, execution, direction, and Quoter from the selected
 `OfferConfig`, and prices from the offer's Pricer: the selected instance, or the
@@ -501,62 +517,84 @@ already use the config. An existing offer with other input decimals keeps its
 reference, but every execution path reverts for it until its references point to
 another fee config. Check which offers use a config before binding it.
 
+### Prop AMM pricing
+
 The Prop AMM configuration stored per quoter instance is:
 
 - curve peg haircut in basis points;
 - curve exponent scaled by `10_000`;
-- sell cadence threshold and maximum cadence wave;
+- cadence threshold and maximum cadence wave, applied to each direction's count;
 - fixed volume epoch duration;
 - dynamic-wall sensitivity.
 
-Each instance also stores current sell value, current buy value, previous net
-sell value, current sell count, and epoch start. Successful buys add their net
-asset input to buy value. Successful sells add the raw pre-curve asset output
-and increment the sell count. State is updated before external token calls and
-the entire update rolls back if settlement fails.
+Each instance also stores, in asset base units, the current sell and buy value,
+the previous net sell and net buy value, the current sell and buy count, and the
+epoch start. Successful buys add their net asset input to buy value and increment
+the buy count; successful sells add the raw pre-curve asset output to sell value
+and increment the sell count. A NAV offer linked to the instance records the same
+way. State is updated before external token calls and the entire update rolls
+back if settlement fails.
+
+Each direction's pressure is its own volume net of the other direction's: net
+buys are `max(buys - sells, 0)` and net sells `max(sells - buys, 0)`, so sells
+relieve buy pressure exactly as buys relieve sell pressure. Relief never touches
+the other direction's cadence count, and a trade's own value always counts in
+full.
 
 Volume windows have duration `D = epochDurationSeconds` and are anchored to the
-instance's initial `epochStart`. Within a window, current net sells contribute at
-full weight. At its scheduled end, that net becomes previous-window pressure and
-decays linearly to zero over the next D, even without trades. Quotes project this
-lazily; successful buys and sells advance stored `epochStart` by whole multiples
-of D, never to the late trade's timestamp. After two or more elapsed windows,
-old history is discarded while the original boundary alignment is preserved.
-Cadence counts and current buying surplus expire at the same window boundary.
-These boundaries are not automatically aligned with midnight or NAV price steps;
-changing the configured D applies the new duration to the stored epoch anchor.
+instance's initial `epochStart`. Within a window, current net volume contributes
+at full weight. At its scheduled end, each direction's net becomes its
+previous-window pressure and decays linearly to zero over the next D, even without
+trades. Quotes project this lazily; successful buys and sells advance stored
+`epochStart` by whole multiples of D, never to the late trade's timestamp. After
+two or more elapsed windows, old history is discarded in both directions while the
+original boundary alignment is preserved. Both cadence counts expire at the same
+window boundary. These boundaries are not automatically aligned with midnight or
+NAV price steps; changing the configured D applies the new duration to the stored
+epoch anchor. Solana's modular Prop AMM uses the same fixed boundaries.
 
 For example, with D=100 and net sells of 100 in the first window, the historical
 contribution at elapsed times 100, 150, 199, and 200 is 100, 50, 1, and 0.
 A sell of 20 at 199 therefore quotes with total pressure 21. Executing it keeps
 the epoch start at 100: the old 100 disappears at 200, and the new 20 then begins
-its own decay. The pending sell still contributes its full raw value under the
-existing buy-netting policy. This fixed-boundary behavior differs from the
-previously inspected Solana volume tracker; the Solana program is not changed here.
+its own decay. A buy behaves the same way with net buys.
 
-For a Prop AMM sell, the raw NAV output is first checked against actual
-source-vault balance. The vault's curve target caps the hard-wall reserve: the
-lower of its refill target and its hard-wall target, ignoring one that is zero.
-With neither set, the curve prices against the whole balance:
+The curve is asset-denominated and the same for both directions. It prices against
+the vault that holds the asset for the trade, at its balance before settlement:
+a buy's destination, before the buy's refill, and a sell's source. The trade's
+asset value `A` is a buy's net asset input and a sell's raw NAV asset output; the
+NAV output `R` it reduces is the managed output of a buy and the asset output of a
+sell. `A` is first checked against the vault's actual balance and a larger trade
+reverts with `InsufficientLiquidityError`, as does any trade against an empty
+vault. The vault's curve target caps the hard-wall reserve: the lower of its
+refill target and its hard-wall target, ignoring one that is zero, as a share of
+TVL converted into the asset's decimals. With neither set, the curve prices
+against the whole balance:
 
 ```text
 curveTargetBps    = lower nonzero of (refillTargetBps, hardWallTargetBps), else 0
 hardWallReserve   = curveTargetBps == 0
                     ? actualLiquidity
                     : min(actualLiquidity, TVL * curveTargetBps / 10_000)
-effectivePressure = decayedPreviousNetSells + currentNetSells + rawSellOutput
+effectivePressure = decayedPreviousNet + currentNet + A       (trade's direction)
 dynamicWall       = actualLiquidity / (1 + sensitivity * effectivePressure / actualLiquidity)
 effectiveLiquidity = min(dynamicWall, hardWallReserve)
-utilization       = rawSellOutput / effectiveLiquidity
-haircut           = max(pegHaircut * utilization^exponent, cadenceTarget)
-amountOut         = rawSellOutput * max(0, 1 - haircut)
+utilization       = A / effectiveLiquidity
+cadenceWave       = maxWave * min(count / threshold, 1)     (trade's direction, current window only)
+haircut           = max(pegHaircut * utilization^exponent, cadenceTarget(utilization, cadenceWave))
+amountOut         = R * max(0, 1 - haircut)
 ```
 
-All curve operations use integer fixed-point arithmetic. The fractional-power
-approximation and cadence vectors match the corresponding Solana implementation.
+All curve operations use integer fixed-point arithmetic, rounding down. The
+fractional-power approximation and cadence vectors match the corresponding Solana
+implementation, and a buy and a sell against mirrored state quote the same
+factor, as Solana's tests require. A quote that rounds to zero reverts with
+`InvalidAmountError`. Since the TVL is read at quote time, a buy's curve and refill
+targets use the supply before its BUFFER accrual and mint, as on Solana.
 
 For `AssetToManaged`, the Diamond collects the input asset, accounts the fee in
-the Fee vault, refills the destination vault, accounts the remainder in
+the Fee vault, refills the destination vault (after a Prop AMM buy was priced
+against its balance before the refill), accounts the remainder in
 the Proceeds vault, and mints the quoted managed-token output, or pays it from
 the source vault's inventory when the offer has one. For a permissionless offer
 the output recipient is the settlement account, whose allowance lets the Diamond

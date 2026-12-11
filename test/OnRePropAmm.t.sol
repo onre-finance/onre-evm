@@ -278,7 +278,7 @@ contract OnRePropAmmTest is OnReAppTestBase {
         assertLt(cappedAmountOut, uncappedAmountOut);
     }
 
-    function test_PropAmmBuyUsesNavAndRelievesSharedInstancePressure() public {
+    function test_PropAmmBuyIsPricedOnTheCurveAndRelievesSharedInstancePressure() public {
         bytes32 propAmmId = _createConfiguredPropAmm(0, _basePropAmmTestConfig());
         app.updateOfferConfigReferences(
             permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId, bytes32(0)
@@ -288,8 +288,15 @@ contract OnRePropAmmTest is OnReAppTestBase {
         );
         app.updateFeeConfig(feeConfigId, 0, 0, feeVaultId);
 
-        assertEq(app.previewExecution(permissionlessOfferId, 1_000_000).amountOut, 1_000_000_000);
+        // The buy prices against its destination's USD, which is empty.
+        vm.expectRevert(
+            abi.encodeWithSelector(InsufficientLiquidityError.selector, liquidityVaultId, address(usd), 0, 1_000_000)
+        );
+        app.previewExecution(permissionlessOfferId, 1_000_000);
         _depositLiquidity(10_000_000);
+        uint256 buyAmountOut = app.previewExecution(permissionlessOfferId, 1_000_000).amountOut;
+        assertLt(buyAmountOut, 1_000_000_000);
+        assertGt(buyAmountOut, 0);
         managedToken.mint(user, 1_000_000_000);
         vm.startPrank(user);
         managedToken.approve(address(app), 1_000_000_000);
@@ -298,13 +305,15 @@ contract OnRePropAmmTest is OnReAppTestBase {
         uint256 pressuredAmountOut = app.previewExecution(sellOfferId, 1_000_000_000).amountOut;
 
         _fundAndApproveUsd(user, 1_000_000);
+        uint256 buyPreview = app.previewExecution(permissionlessOfferId, 1_000_000).amountOut;
         vm.prank(user);
-        app.takeOffer(_takeOfferParams(permissionlessOfferId, 1_000_000));
+        assertEq(app.takeOffer(_takeOfferParams(permissionlessOfferId, 1_000_000)), buyPreview);
 
         PropAmmState memory state = app.getPropAmmState(propAmmId);
         assertEq(state.currentBuyValueStable, 1_000_000);
         assertEq(state.currentSellValueStable, 1_000_000);
         assertEq(state.currentSellTradeCount, 1);
+        assertEq(state.currentBuyTradeCount, 1);
         assertGt(app.previewExecution(sellOfferId, 1_000_000_000).amountOut, pressuredAmountOut);
     }
 
@@ -375,6 +384,9 @@ contract OnRePropAmmTest is OnReAppTestBase {
         assertEq(rolled.currentSellValueStable, 0);
         assertEq(rolled.currentBuyValueStable, 250_000);
         assertEq(rolled.currentSellTradeCount, 0);
+        // The sells outweighed the buys, so no net buys carry over.
+        assertEq(rolled.previousNetBuyValueStable, 0);
+        assertEq(rolled.currentBuyTradeCount, 1);
 
         vm.warp(301);
         vm.prank(user);
@@ -386,6 +398,8 @@ contract OnRePropAmmTest is OnReAppTestBase {
         assertEq(expired.currentSellValueStable, 0);
         assertEq(expired.currentBuyValueStable, 100_000);
         assertEq(expired.currentSellTradeCount, 0);
+        assertEq(expired.previousNetBuyValueStable, 0);
+        assertEq(expired.currentBuyTradeCount, 1);
     }
 
     function test_PropAmmPressureUpdateRollsBackWhenTokenCollectionFails() public {

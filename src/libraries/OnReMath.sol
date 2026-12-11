@@ -136,6 +136,15 @@ library OnReMath {
         return deficit < assetNetAmount ? deficit : assetNetAmount;
     }
 
+    /// @notice TVL fraction the Prop AMM curve treats as its hard wall: the lower of the refill
+    /// target and the hard-wall target, ignoring one that is zero (not set). Zero when neither is
+    /// set; the curve then prices against the vault's whole balance.
+    function _curveTargetBps(uint16 refillTargetBps, uint16 hardWallTargetBps) internal pure returns (uint16) {
+        if (refillTargetBps == 0) return hardWallTargetBps;
+        if (hardWallTargetBps == 0) return refillTargetBps;
+        return refillTargetBps < hardWallTargetBps ? refillTargetBps : hardWallTargetBps;
+    }
+
     function _powFixed(uint256 base, uint256 exp, uint256 scale) private pure returns (uint256) {
         uint256 acc = scale;
         while (exp > 0) {

@@ -24,11 +24,11 @@ generates against, so the layout has to match what its templates import. See
   pair-bound stateful `PropAmm` dispatch. Every quoter kind uses the same
   creation entrypoint; kind-specific state is applied through typed
   configuration functions.
-- `OnReOfferFacet` implements FeeConfigs, OfferConfigs, and flow-dispatched
+- `OnReOfferFacet` implements FeeConfigs, OfferConfigs, and access- and execution-dispatched
   `takeOffer` execution.
 - `OnReFulfillmentFacet` implements escrowed worker requests and partial fills.
 - `OnReConfigurableVaultFacet` implements reusable Fee, Proceeds, Liquidity,
-  and BufferReserve vault instances.
+  BufferReserve, and Haircut vault instances.
 - `OnReBufferFacet` implements per-token Buffer configuration, accrual, manual
   settlement, boss-authorized reserve burns for USD asset adjustments, and the
   token supply-change callback.
@@ -50,7 +50,7 @@ The internal libraries follow the same responsibility boundaries:
   `LibOnReAppConfig` owns approvers and emergency control.
 - `LibOnReFeeConfig` owns reusable basis-point and minimum input-token fee
   policy and fee calculation.
-- `LibOnReOfferConfig` owns pair-and-flow configuration and reference
+- `LibOnReOfferConfig` owns pair-and-instance configuration and reference
   validation.
 - `LibOnRePropAmm` owns proprietary automated market maker (Prop AMM) configuration
   validation, rolling buy/sell pressure, and dynamic-wall orchestration.
@@ -70,9 +70,11 @@ domain interface layer: Gemforge parses the facet sources and generates
 That interface is regenerated on every `gemforge build`, so it cannot drift from
 the deployed selector set.
 
-Each registered managed token has exactly one deterministic USD Pricer. Offers and
-MarketStats derive that Pricer from the managed token address; there is no mutable
-main-Pricer pointer or per-offer Pricer reference.
+A registered managed token can have several USD Pricers, told apart by an instance
+ID. Instance 0 is the canonical Pricer: its ID is derived from the managed token
+address alone, and BUFFER accrual, MarketStats and liquidity targets always read
+it. An offer is priced by the canonical Pricer unless it stores another instance
+of the same managed token in `pricerId`. There is no mutable main-Pricer pointer.
 
 ## Storage and upgrades
 
@@ -139,13 +141,15 @@ lookahead. This admission check does not rewrite vectors already in storage.
 
 ## Vault boundary
 
-The Diamond has four reusable vault kinds: `Fee`, `Proceeds`, `Liquidity`, and
-`BufferReserve`. Each vault instance has one fixed withdrawal destination and
+The Diamond has five reusable vault kinds: `Fee`, `Proceeds`, `Liquidity`,
+`BufferReserve`, and `Haircut`. Each vault instance has one fixed withdrawal destination and
 an independent logical balance per ERC-20 token. Tokens remain physically held
 by the Diamond.
 
-Anyone may deposit. Fee and Proceeds withdrawals are permissionless; Liquidity
-and BufferReserve withdrawals require `DEFAULT_ADMIN_ROLE`. Withdrawals can only
+Anyone may deposit. Fee and Proceeds withdrawals are permissionless; Liquidity,
+BufferReserve, and Haircut withdrawals require `DEFAULT_ADMIN_ROLE`. A Haircut
+vault holds the managed tokens Prop AMM sells keep instead of burning; it has no
+refill target. Withdrawals can only
 send to the configured destination. `withdrawConfigurableVault` requires a
 nonzero amount; `withdrawAllConfigurableVault` withdraws the selected token's
 full logical vault balance and reverts if it is empty. Both paths reject
@@ -168,7 +172,11 @@ OfferConfigs for that pair.
 Managed tokens are not pre-minted. The token administrator grants the Diamond
 mint and burn authority. Successful `AssetToManaged` settlement mints the quoted
 output for the user, while `ManagedToAsset` settlement burns the net
-managed-token input before releasing asset liquidity. Permissioned and worker
+managed-token input before releasing asset liquidity. An offer with a source
+vault pays a buy from that vault's managed-token inventory instead, and one with a
+destination vault keeps a sell's input there instead of burning it. A Prop AMM sell
+without a destination burns only the share of its input it paid for and keeps the
+haircut share in its Haircut vault. Permissioned and worker
 settlement is direct.
 Permissionless settlement routes input as user to settlement account to Diamond,
 then routes output as Diamond or mint to settlement account to user. The

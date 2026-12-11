@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.35;
 
-import {ConfigurableVaultKind, OfferDirection, OfferFlow, PricingDenomination, QuoterKind} from "./OnReTypes.sol";
+import {
+    ConfigurableVaultKind,
+    OfferAccess,
+    OfferDirection,
+    OfferExecution,
+    PricingDenomination,
+    QuoterKind
+} from "./OnReTypes.sol";
 
 event ManagedTokenRegistered(address indexed managedToken, uint8 decimals);
 event ManagedTokenDeployed(
@@ -18,6 +25,9 @@ event ExcludedSupplyAddressAdded(address indexed managedToken, address indexed a
 event ExcludedSupplyAddressRemoved(address indexed managedToken, address indexed account);
 
 event PricerCreated(bytes32 indexed pricerId, address indexed managedToken, PricingDenomination denomination);
+/// @dev Emitted next to `PricerCreated`, which predates instance IDs. The instance is part of
+/// the Pricer ID and is not stored, so this event is its on-chain record.
+event PricerInstanceCreated(bytes32 indexed pricerId, uint64 instanceId);
 event PricingVectorAdded(
     bytes32 indexed pricerId, uint64 startTime, uint64 baseTime, uint256 basePrice, uint256 apr, uint64 priceFixDuration
 );
@@ -49,30 +59,52 @@ event FeeConfigCreated(
 );
 event FeeConfigUpdated(bytes32 indexed feeConfigId, uint16 basisPoints, uint256 minimumFeeAmount, bytes32 feeVaultId);
 event FeeConfigEnabledSet(bytes32 indexed feeConfigId, bool enabled);
+/// @dev Emitted once per fee config, when it is bound to an input-token decimals value.
+event FeeConfigTokenDecimalsSet(bytes32 indexed feeConfigId, uint8 tokenDecimals);
 
+/// @dev `access` sits in the position that held the legacy `flow`; both encode as `uint8`. The
+/// custody split added `destinationVaultId` and the paid-share burn `haircutVaultId`, each of which
+/// changed the topic.
 event OfferConfigCreated(
     bytes32 indexed offerConfigId,
     address indexed tokenIn,
     address indexed tokenOut,
-    OfferFlow flow,
+    OfferAccess access,
     OfferDirection direction,
     bytes32 quoterId,
     bytes32 feeConfigId,
     bytes32 proceedsVaultId,
-    bytes32 liquidityVaultId
+    bytes32 sourceVaultId,
+    bytes32 destinationVaultId,
+    bytes32 haircutVaultId
+);
+/// @dev Emitted next to `OfferConfigCreated`, which does not carry the instance ID or execution.
+event OfferConfigModeSet(
+    bytes32 indexed offerConfigId, uint64 instanceId, OfferAccess access, OfferExecution execution
 );
 event OfferConfigReferencesUpdated(
     bytes32 indexed offerConfigId,
     bytes32 quoterId,
     bytes32 feeConfigId,
     bytes32 proceedsVaultId,
-    bytes32 liquidityVaultId
+    bytes32 sourceVaultId,
+    bytes32 destinationVaultId,
+    bytes32 haircutVaultId
 );
 event OfferConfigEnabledSet(bytes32 indexed offerConfigId, bool enabled);
+event OfferPressureQuoterSet(bytes32 indexed offerConfigId, bytes32 previousPressureQuoterId, bytes32 pressureQuoterId);
+/// @dev Zero means the managed token's canonical USD Pricer.
+event OfferPricerSet(bytes32 indexed offerConfigId, bytes32 previousPricerId, bytes32 pricerId);
+/// @dev `account` can now take the Whitelisted offer.
+event OfferWhitelistEntryAdded(bytes32 indexed offerConfigId, address indexed account);
+/// @dev `account` can no longer take the Whitelisted offer.
+event OfferWhitelistEntryRemoved(bytes32 indexed offerConfigId, address indexed account);
+/// @dev `access` sits in the position that held the legacy `flow`, as in `OfferConfigCreated`;
+/// the topic is unchanged.
 event OfferExecuted(
     bytes32 indexed offerConfigId,
     address indexed user,
-    OfferFlow indexed flow,
+    OfferAccess indexed access,
     uint256 grossInputAmount,
     uint256 feeAmount,
     uint256 netInputAmount,
@@ -116,6 +148,7 @@ event ConfigurableVaultCreated(
     uint16 refillTargetBps
 );
 event ConfigurableVaultUpdated(bytes32 indexed vaultId, address withdrawalDestination, uint16 refillTargetBps);
+event LiquidityVaultSettingsSet(bytes32 indexed vaultId, uint16 refillShareBps, uint16 hardWallTargetBps);
 event ConfigurableVaultAccrued(bytes32 indexed vaultId, address indexed token, uint256 amount, uint256 newBalance);
 event ConfigurableVaultWithdrawn(
     bytes32 indexed vaultId, address indexed token, address indexed destination, uint256 amount

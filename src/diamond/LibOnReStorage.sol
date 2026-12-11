@@ -35,6 +35,8 @@ library LibOnReStorage {
         mapping(address managedToken => BufferState state) bufferStates;
         address[] deployedManagedTokens;
         mapping(address managedToken => bool deployedByDiamond) managedTokenDeployedByDiamond;
+        // Append-only: members are never reordered or inserted, because deployed Diamonds keep this layout.
+        mapping(bytes32 offerConfigId => mapping(address account => bool whitelisted)) offerWhitelists;
     }
 
     // keccak256(abi.encode(uint256(keccak256("onre.storage.App")) - 1)) & ~bytes32(uint256(0xff))

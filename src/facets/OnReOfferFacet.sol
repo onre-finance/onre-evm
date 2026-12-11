@@ -26,6 +26,11 @@ contract OnReOfferFacet {
         LibOnReFeeConfig._setFeeConfigEnabled(feeConfigId, enabled);
     }
 
+    /// @notice Binds a fee config to its input-token decimals, once; see `LibOnReFeeConfig`.
+    function setFeeConfigTokenDecimals(bytes32 feeConfigId, uint8 tokenDecimals) external {
+        LibOnReFeeConfig._setFeeConfigTokenDecimals(feeConfigId, tokenDecimals);
+    }
+
     function makeOfferConfig(MakeOfferConfigParams calldata params) external returns (bytes32 offerConfigId) {
         offerConfigId = LibOnReOfferConfig._makeOfferConfig(params);
     }
@@ -35,15 +40,40 @@ contract OnReOfferFacet {
         bytes32 quoterId,
         bytes32 feeConfigId,
         bytes32 proceedsVaultId,
-        bytes32 liquidityVaultId
+        bytes32 sourceVaultId,
+        bytes32 destinationVaultId,
+        bytes32 haircutVaultId
     ) external {
         LibOnReOfferConfig._updateOfferConfigReferences(
-            offerConfigId, quoterId, feeConfigId, proceedsVaultId, liquidityVaultId
+            offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId, haircutVaultId
         );
+    }
+
+    /// @notice Links an offer to the Prop AMM quoter that records its volume; zero detaches.
+    function setOfferPressureQuoter(bytes32 offerConfigId, bytes32 pressureQuoterId) external {
+        LibOnReOfferConfig._setOfferPressureQuoter(offerConfigId, pressureQuoterId);
+    }
+
+    function setOfferPricer(bytes32 offerConfigId, bytes32 pricerId) external {
+        LibOnReOfferConfig._setOfferPricer(offerConfigId, pricerId);
+    }
+
+    /// @notice Lets `account` take the Whitelisted offer; see `LibOnReOfferConfig`.
+    function addToWhitelist(bytes32 offerConfigId, address account) external {
+        LibOnReOfferConfig._addToWhitelist(offerConfigId, account);
+    }
+
+    function removeFromWhitelist(bytes32 offerConfigId, address account) external {
+        LibOnReOfferConfig._removeFromWhitelist(offerConfigId, account);
     }
 
     function setOfferConfigEnabled(bytes32 offerConfigId, bool enabled) external {
         LibOnReOfferConfig._setOfferConfigEnabled(offerConfigId, enabled);
+    }
+
+    /// @notice One-off migration of offers created before instance IDs; see `LibOnReOfferConfig`.
+    function migrateOfferConfigs(bytes32[] calldata offerConfigIds) external returns (uint256 migratedCount) {
+        migratedCount = LibOnReOfferConfig._migrateOfferConfigs(offerConfigIds);
     }
 
     function takeOffer(TakeOfferParams calldata params) external returns (uint256 amountOut) {

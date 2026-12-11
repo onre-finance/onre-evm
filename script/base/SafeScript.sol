@@ -44,6 +44,13 @@ abstract contract SafeScript is EnvironmentScript {
         return _call(diamond, name, data);
     }
 
+    /// Records a Diamond tx without simulating it, for a call that only exists after an earlier
+    /// transaction of the same Safe batch (such as a Diamond cut) has executed.
+    function _diamondCallUnsimulated(string memory name, bytes memory data) internal {
+        _txs.push(SafeTx({to: diamond, data: data, name: name}));
+        console.log(string.concat(name, " not simulated: it must follow the cut in the same Safe batch").yellow());
+    }
+
     function _log(string memory label, bytes32 value) internal pure {
         console.log(string.concat(label, ": ", value.cyanBytes32()));
     }

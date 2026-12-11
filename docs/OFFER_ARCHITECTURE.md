@@ -13,8 +13,10 @@ sources, and derives deployment and upgrade cuts from the same ABIs.
 The implemented scope intentionally contains:
 
 - one pricing denomination: `Usd`;
-- three offer flows: `Permissioned`, `Permissionless`, and `Worker`;
-- two stateless quoter kinds, `Nav` and `NavPermissionless`, plus the stateful
+- three access modes, `Permissioned`, `Permissionless` and `Whitelisted`, and two
+  execution modes, `Instant` and `Worker`, chosen per offer (`Whitelisted` offers are
+  `Instant` only);
+- the stateless quoter kind `Nav` (with its deprecated alias `NavPermissionless`), plus the stateful
   proprietary automated market maker kind, `PropAmm` (Prop AMM);
 - per-token Buffer state, accrual, settlement, and managed-token supply-change
   callbacks;
@@ -43,53 +45,58 @@ flowchart TB
     end
 
     subgraph Pricing["Deterministic USD pricing and quoting"]
-        Pricer["<b>USD Pricer</b><br/>ID = hash(managedToken, Usd)<br/>exactly one per managed token<br/>enabled"]
+        Pricer["<b>USD Pricer</b><br/>ID = hash(managedToken, Usd[, instanceId])<br/>instance 0 is canonical<br/>enabled"]
         PricingVector["<b>PricingVector</b><br/>startTime<br/>baseTime<br/>basePrice<br/>APR<br/>priceFixDuration"]
-        Nav["<b>Nav Quoter</b><br/>instance ID<br/>permissioned and worker<br/>enabled"]
-        NavPermissionless["<b>NavPermissionless Quoter</b><br/>instance ID<br/>permissionless<br/>enabled"]
-        PropAmm["<b>Prop AMM</b><br/>instance ID and bound pair<br/>curve and cadence configuration<br/>rolling buy/sell pressure<br/>permissionless<br/>enabled"]
+        Nav["<b>Nav Quoter</b><br/>instance ID<br/>any access and execution<br/>enabled"]
+        NavPermissionless["<b>NavPermissionless Quoter</b><br/>instance ID<br/>deprecated alias of Nav<br/>enabled"]
+        PropAmm["<b>Prop AMM</b><br/>instance ID and bound pair<br/>curve and cadence configuration<br/>rolling buy/sell pressure<br/>any access and execution<br/>enabled"]
     end
 
     subgraph Configuration["Reusable offer configuration"]
-        FeeConfig["<b>FeeConfig</b><br/>instance ID<br/>basis points<br/>minimum input-token fee<br/>feeVaultId<br/>enabled"]
-        OfferConfig["<b>OfferConfig</b><br/>ID = hash(tokenIn, tokenOut, flow)<br/>tokenIn and tokenOut<br/>flow and derived direction<br/>quoterId and feeConfigId<br/>proceedsVaultId<br/>optional liquidityVaultId<br/>enabled"]
+        FeeConfig["<b>FeeConfig</b><br/>instance ID<br/>basis points<br/>minimum input-token fee<br/>feeVaultId<br/>enabled<br/>tokenDecimals (0 = unbound)"]
+        OfferConfig["<b>OfferConfig</b><br/>ID = hash(tokenIn, tokenOut, instanceId)<br/>tokenIn and tokenOut<br/>access, execution and derived direction<br/>quoterId and feeConfigId<br/>proceedsVaultId<br/>optional sourceVaultId, destinationVaultId<br/>haircutVaultId (Prop AMM sells without a destination)<br/>enabled"]
+        Whitelist["<b>Offer whitelist</b><br/>Whitelisted offers only<br/>offerConfigId -> account -> listed"]
     end
 
     subgraph Custody["Diamond custody and logical vault accounting"]
         ManagedToken["<b>Managed token</b><br/>Diamond has mint and burn authority<br/>no pre-minted inventory"]
         FeeVault["<b>Fee vault</b><br/>ConfigurableVault kind = Fee<br/>per-token logical balance"]
         ProceedsVault["<b>Proceeds vault</b><br/>ConfigurableVault kind = Proceeds<br/>per-token logical balance"]
-        LiquidityVault["<b>Liquidity vault</b><br/>ConfigurableVault kind = Liquidity<br/>refill target<br/>per-token logical balance"]
+        LiquidityVault["<b>Liquidity vault</b><br/>ConfigurableVault kind = Liquidity<br/>refill target, refill share<br/>hard-wall target<br/>per-token logical balance"]
+        HaircutVault["<b>Haircut vault</b><br/>ConfigurableVault kind = Haircut<br/>retained Prop AMM haircut<br/>admin-only withdrawal"]
     end
 
     subgraph Runtime["Runtime execution"]
-        TakeOffer["<b>takeOffer</b><br/>loads flow from OfferConfig<br/>Permissioned: approval required<br/>Permissionless: approval empty<br/>Worker: direct execution rejected<br/>minimum output and deadline enforced"]
+        TakeOffer["<b>takeOffer</b><br/>loads access and execution from OfferConfig<br/>Permissioned: approval required<br/>Permissionless: approval empty<br/>Whitelisted: caller on the offer's whitelist, approval empty<br/>Worker execution: direct execution rejected<br/>minimum output and deadline enforced"]
         SettlementAccount["<b>Permissionless settlement account</b><br/>boss configured<br/>max token allowances to Diamond<br/>transient hop with zero retained inventory"]
         Request["<b>FulfillmentRequest</b><br/>ID = offer + user + request ID<br/>escrowed gross input<br/>partially filled by worker"]
         Fulfill["<b>fulfillWorkerRequest</b><br/>WORKER_ROLE required<br/>current USD price and fee<br/>partial or complete fill"]
     end
 
     Pricer -->|"embeds up to 10"| PricingVector
-    TokenConfig -.->|"derives USD Pricer ID"| Pricer
-    MarketStats -.->|"derives the same USD Pricer ID"| Pricer
+    TokenConfig -.->|"derives canonical USD Pricer ID"| Pricer
+    MarketStats -.->|"derives the same canonical USD Pricer ID"| Pricer
     MarketStats -.->|"token identity and explicit supply exclusions"| TokenConfig
 
-    OfferConfig -.->|"managed token from pair derives USD Pricer"| Pricer
+    OfferConfig -.->|"pricerId, or canonical USD Pricer when zero"| Pricer
     OfferConfig -->|"quoterId"| Nav
     OfferConfig -->|"quoterId"| NavPermissionless
     OfferConfig -->|"quoterId"| PropAmm
     OfferConfig -->|"feeConfigId"| FeeConfig
     OfferConfig -->|"proceedsVaultId"| ProceedsVault
-    OfferConfig -->|"liquidityVaultId"| LiquidityVault
+    OfferConfig -->|"sourceVaultId, destinationVaultId"| LiquidityVault
+    OfferConfig -->|"haircutVaultId"| HaircutVault
     FeeConfig -->|"feeVaultId"| FeeVault
+    Whitelist -->|"offerConfigId"| OfferConfig
+    Whitelist -.->|"caller must be listed"| TakeOffer
 
-    TakeOffer -->|"loads direct-flow configuration"| OfferConfig
+    TakeOffer -->|"loads instant-execution configuration"| OfferConfig
     AppConfig -.->|"kill switch and approval"| TakeOffer
     AppConfig -.->|"configures"| SettlementAccount
     SettlementAccount <-->|"permissionless input and output hop"| TakeOffer
     TokenConfig -->|"registered token"| ManagedToken
-    ManagedToken -.->|"mint output or burn input"| TakeOffer
-    Request -->|"flow = Worker; direction = ManagedToAsset"| OfferConfig
+    ManagedToken -.->|"mint output without a source, burn input (its paid share for a Prop AMM sell) without a destination"| TakeOffer
+    Request -->|"execution = Worker; either direction"| OfferConfig
     Fulfill -->|"settles escrowed input"| Request
 
     Roles -.->|"DEFAULT_ADMIN_ROLE"| Pricer
@@ -98,6 +105,7 @@ flowchart TB
     Roles -.->|"DEFAULT_ADMIN_ROLE"| PropAmm
     Roles -.->|"DEFAULT_ADMIN_ROLE"| FeeConfig
     Roles -.->|"DEFAULT_ADMIN_ROLE"| OfferConfig
+    Roles -.->|"DEFAULT_ADMIN_ROLE"| Whitelist
     Roles -.->|"DEFAULT_ADMIN_ROLE"| TokenConfig
     Roles -.->|"DEFAULT_ADMIN_ROLE"| FeeVault
     Roles -.->|"DEFAULT_ADMIN_ROLE"| ProceedsVault
@@ -113,17 +121,20 @@ flowchart TB
 The EVM IDs mirror the proposed PDA seed boundaries:
 
 ```text
-USD Pricer         = hash("onre.pricer", managedToken, Usd)
+USD Pricer         = hash("onre.pricer", managedToken, Usd)              instance 0 (canonical)
+                     hash("onre.pricer", managedToken, Usd, instanceId)  other instances
 Quoter             = hash("onre.quoter", kind, instanceId)
 FeeConfig          = hash("onre.fee_config", instanceId)
 ConfigurableVault  = hash("onre.configurable_vault", kind, instanceId)
-OfferConfig        = hash("onre.offer_config", tokenIn, tokenOut, flow)
+OfferConfig        = hash("onre.offer_config", tokenIn, tokenOut, instanceId)
 FulfillmentRequest = hash("onre.fulfillment_request", offerConfigId, user, requestId)
 ```
 
 For Quoters, `kind` selects the behavior family and `instanceId` selects one
-independently configurable instance within that family. Multiple `Nav`,
-`NavPermissionless`, or `PropAmm` instances can therefore coexist.
+independently configurable instance within that family. Multiple `Nav` or
+`PropAmm` instances can therefore coexist. `NavPermissionless` prices exactly like
+`Nav` and is deprecated; it stays in the enum because its ordinal is stored in
+existing quoters and hashed into their IDs.
 Kind-specific settings are stored under the resulting `quoterId`; mutable
 settings are not included in the identity hash.
 
@@ -137,12 +148,41 @@ A `PropAmm` proprietary automated market maker instance is immutably bound to on
 asset and one managed token.
 Multiple instances may use the same pair while keeping independent curve
 configuration and rolling pressure. The asset-to-managed and managed-to-asset
-permissionless `OfferConfig`s may reference the same instance, which makes buys
+`OfferConfig`s may reference the same instance, which makes buys
 relieve the sell pressure accumulated by that instance.
 
-There is exactly one `OfferConfig` for a directed pair and flow. Permissioned
-and permissionless routes for the same pair therefore cannot silently share an
-authorization mode. A reverse route is a different directed pair.
+A NAV-quoted offer can also feed an instance without being priced by it. The boss
+links it with `setOfferPressureQuoter(offerConfigId, pressureQuoterId)`; zero
+detaches. The offer still trades at NAV, and each execution records its volume
+in the linked instance: the net input for a buy, the NAV output for a sell. The
+link must be a Prop AMM quoter bound to the offer's pair. An offer quoted by a
+Prop AMM always records into that quoter, so it can only name that same quoter,
+and a linked NAV offer must be detached before it is switched to a different
+Prop AMM quoter. Linking and detaching never reset accumulated pressure.
+
+The link is independent of the offer's own quoter once set. A Prop AMM-quoted
+offer that explicitly names its quoter keeps that link when it is switched to a
+NAV quoter, and goes on feeding the instance at NAV; one that left the link at
+zero stops recording. Disabling the linked quoter stops offers priced by it, but
+a linked NAV offer keeps recording into it, so its pressure is current if it is
+re-enabled. Detach to stop recording.
+
+`getOfferConfig` returns the link as `pressureQuoterId`, the fifteenth word of
+the stored `OfferConfig`.
+
+An `OfferConfig` is identified by its directed pair and a boss-chosen
+`instanceId`, so a pair can hold any number of offers, for example two
+permissionless offers with different fees. Access and execution are stored
+properties of the offer, not part of its identity. A reverse route is a
+different directed pair.
+
+Offers created before instance IDs hashed their flow in the position that now
+holds the instance ID. Both encode as one word, so those offers keep their ID as
+the instance equal to their old flow ordinal: `Permissioned` is instance 0,
+`Permissionless` instance 1, and `Worker` instance 2. New offers on such a pair
+must use another instance ID. Their access byte also held the flow: `0` and `1`
+mean the same access today, but a legacy Worker offer's `2` reads as `Whitelisted`
+until `migrateOfferConfigs` rewrites it (see `DEPLOYMENT.md`).
 
 Direction is derived from which token is a registered managed token:
 
@@ -152,35 +192,244 @@ tokenIn  is a registered managed token -> ManagedToAsset
 both or neither                         -> reject
 ```
 
-`tokenIn`, `tokenOut`, `flow`, and `direction` are immutable. The referenced
+`tokenIn`, `tokenOut`, `instanceId`, `access`, `execution`, and `direction` are
+immutable. The referenced
 Quoter, FeeConfig, and vaults can be replaced by governance while preserving
-the route identity. The USD Pricer is derived from the route's managed token and
-cannot be redirected independently.
+the route identity.
 
-## Compatibility matrix
+## Source and destination custody
 
-| Flow | Direction | Required quoter | Execution |
+Each offer names up to two Liquidity vaults, as on Solana:
+
+- `sourceVaultId`, output custody: the output is paid from this vault's balance
+  of `tokenOut`. Required for a sell. Optional for a buy: without one the
+  managed output is minted; with one it is paid from the vault's managed-token
+  inventory, and a shortfall reverts with `InsufficientLiquidityError` instead
+  of minting.
+- `destinationVaultId`, input custody, optional: a buy routes its refill share of
+  the net input here, up to the vault's target, and the rest to proceeds. A sell
+  accounts its whole net managed input here instead of burning it.
+
+Both must be `Liquidity` vaults. One vault may hold both roles, because balances
+are kept per token. Both are set at creation through `MakeOfferConfigParams`, and
+afterwards by the boss with
+`updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId, haircutVaultId)`,
+which replaces all six references under the creation rules, zero clearing a
+vault. It reverts with `NoChangeError` only when none of the six changes.
+`OfferConfigCreated` and `OfferConfigReferencesUpdated` carry the vaults, with
+`sourceVaultId`, `destinationVaultId` and `haircutVaultId` as their last three
+fields, and each successful update emits `OfferConfigReferencesUpdated` once.
+`getOfferConfig` returns the destination as its seventeenth word and the Haircut
+vault as its eighteenth.
+
+`sourceVaultId` occupies the slot of the former single `liquidityVaultId` and
+`destinationVaultId` is appended, so deployed offers keep their behaviour without
+a migration: a sell's liquidity vault is its source, and a buy without one still
+mints. A deployed buy that named a liquidity vault for refills would read it as
+its source; none exists on Ethereum mainnet, and the upgrade rehearsal asserts it.
+Such an offer must have its references re-set with the upgrade; see
+`DEPLOYMENT.md`.
+
+A buy's source vault is stocked with the managed token by anyone through
+`depositConfigurableVault(vaultId, managedToken, amount)` after approving the
+Diamond; `DepositLiquidityVault.s.sol` deposits asset tokens only and refuses a
+buy without a destination. `previewExecution` of such a buy reverts with
+`InsufficientLiquidityError` when the source cannot pay the quote; the debit
+checks again at settlement.
+
+A fill that only moves managed tokens (a buy paid from inventory, a sell kept in
+its destination) settles BUFFER at the point the mint or burn would have, as
+Solana accrues on every trade. It accrues the same amount as a minting or burning
+fill over the same time, and does nothing while the Diamond is not the token's
+Buffer controller.
+
+Managed tokens held in a source or destination vault sit in the Diamond and count
+as circulating supply and TVL under the default policy: the Diamond cannot be an
+excluded-supply address without also excluding the BUFFER reserve. That supply
+feeds the refill targets and the Prop AMM hard-wall targets.
+
+Prop AMM-quoted buys are still priced at NAV and do not need a destination; on
+Solana a Prop AMM buy needs one as its curve liquidity, which arrives here with
+the symmetric curve.
+
+## Haircut vault: burning only the paid share
+
+A Prop AMM sell pays less than the NAV value of its input: the curve and cadence
+haircut withholds part of it. Without a destination, such a sell burns only the
+share of its net managed input `N` that it paid for, and keeps the rest as
+protocol revenue in the offer's Haircut vault. With the NAV output `R` (before the
+haircut, at the trade's price) and the paid output `P`:
+
+```text
+burned   = ceil(N × P / R)
+retained = N − burned        -> haircutVaultId
+```
+
+Rounding up never burns less than was paid for. Example: 100 tokens at $1 with a
+50% haircut pay $50, burn 50 tokens and keep 50; 100e9 + 7 base units paid at
+the same rate burn 50e9 + 4 and keep 50e9 + 3. The input fee is charged first, in
+the managed token, into the Fee vault; the split applies to the net input. Nothing
+is retained when the payout equals the NAV output (`P == R`): a NAV sell, or a
+Prop AMM sell whose effective haircut, the greater of the curve and the cadence
+haircut, is zero. A zero curve haircut alone is not enough, since an active
+cadence wave can still withhold part of the output.
+
+`haircutVaultId` is set at creation through `MakeOfferConfigParams` and with
+`updateOfferConfigReferences`. Exactly the Prop AMM-quoted sells without a
+destination name one (`HaircutVaultRequiredError`), and it must be a vault of
+kind `Haircut`; every other offer names none (`UnexpectedHaircutVaultError`): a
+sell with a destination keeps its whole net input there, haircut included, and a
+NAV sell or any buy withholds nothing. Moving a sell between NAV and the Prop AMM,
+or adding or removing its destination, changes the Haircut vault in the same call.
+
+A `Haircut` vault has no refill target or Liquidity settings. Only an account
+with `DEFAULT_ADMIN_ROLE` withdraws it, to its configured destination. It is a
+logical balance like the others: the managed tokens sit in the Diamond and the
+vault credits the offer's input token. The retained amount is reported by the
+`ConfigurableVaultAccrued(haircutVaultId, tokenIn, retained, newBalance)` event of
+the same transaction; `OfferExecuted` keeps its fields and topic, and
+`previewExecution` its return value (`amountOut` is unchanged by the split).
+
+Retained tokens stay in supply, as on Solana: like the custody vaults' managed
+tokens, they count in circulating supply and TVL under the default policy, where
+the Diamond is not an excluded-supply address, and accrue BUFFER yield.
+The burn of the paid share runs the token's supply callback, so BUFFER accrues
+there exactly as for a sell that burns everything. The burn is never zero, since
+a quote that pays nothing reverts. Prop AMM pressure records the NAV output `R`,
+as before and as on Solana.
+
+`haircutVaultId` is appended to `OfferConfig`, so an offer stored before it reads
+zero. Such an offer keeps burning its whole net input after the upgrade, as it
+did before: execution never requires the vault, only creation and reference
+updates do. This differs from Solana, where every Prop AMM sell without a
+destination must have one. Deployed Prop AMM sells get a Haircut vault from the
+Safe after the cut; see `DEPLOYMENT.md`.
+
+## Selecting a Pricer
+
+`createPricer` creates a managed token's canonical Pricer (instance 0);
+`createPricerInstance` creates further ones, each with its own vectors. An offer
+trades at the canonical Pricer unless the admin selects another instance, at
+creation through `MakeOfferConfigParams.pricerId` or later with
+`setOfferPricer(offerConfigId, pricerId)`; zero returns to the canonical Pricer.
+The Pricer must exist, be enabled, and price the offer's managed token in USD.
+The same check runs on the offer's current Pricer whenever its other references
+are updated. Selecting emits `OfferPricerSet(offerConfigId, previous, new)`, and
+`getOfferConfig` returns the stored value as `pricerId`, its sixteenth word.
+The stored `Pricer` and `getPricer` are unchanged: the instance is part of the
+Pricer ID and is recorded by `PricerInstanceCreated`.
+
+Only the offer's own quotes follow the selection. BUFFER accrual, MarketStats and
+liquidity targets always use the canonical Pricer, so an offer on another
+instance cannot move token-wide values. Once a managed token's BUFFER is
+initialized, an offer on another instance also needs the canonical Pricer to be
+enabled, because every mint and burn accrues BUFFER at the canonical price.
+
+## Access and execution
+
+Access decides who may trade; execution decides how the trade settles. Every
+combination below is supported, in either direction, with any quoter. A
+`Whitelisted` offer with `Worker` execution is rejected at creation with
+`UnsupportedOfferExecutionError(offerConfigId)`: worker requests are never checked
+against a whitelist, so such an offer could not be used. Solana rejects it the same way.
+
+| Access | Execution | Entry point | Approval |
 | --- | --- | --- | --- |
-| `Permissioned` | either | `Nav` | `takeOffer`; valid approver signature required |
-| `Permissionless` | either | `NavPermissionless` | `takeOffer`; approval fields must be empty |
-| `Permissionless` | either | pair-matching `PropAmm` | `takeOffer`; approval fields must be empty |
-| `Worker` | `ManagedToAsset` | `Nav` | create, partially fulfill, or cancel a `FulfillmentRequest` |
+| `Permissioned` | `Instant` | `takeOffer` | valid approver signature for the caller |
+| `Permissionless` | `Instant` | `takeOffer` | approval fields must be empty |
+| `Whitelisted` | `Instant` | `takeOffer` | caller on the offer's whitelist; approval fields must be empty |
+| `Permissioned` | `Worker` | `createFulfillmentRequestWithApproval` | valid approver signature for the caller, checked at creation |
+| `Permissionless` | `Worker` | `createFulfillmentRequest` | none |
 
-The two NAV quoter kinds use the same arithmetic but remain separate
-dispatch families so permissionless quoting can evolve without changing
-permissioned or worker behavior. `PropAmm` uses the same NAV result for buys.
-For sells it applies the configured liquidity, pressure, curve, and cadence
-dampening after the NAV result.
+A `PropAmm` quoter must be bound to the offer's pair. It returns the NAV result
+for buys. For sells it applies the configured liquidity, pressure, curve, and
+cadence dampening after the NAV result.
 
-`takeOffer` loads the flow, direction, and Quoter from the selected
-`OfferConfig`, then derives the single USD Pricer from the route's managed token.
-The caller does not choose an execution path or Pricer independently of that
-configuration. Permissioned offers require the embedded approval message and
-signature. Permissionless offers require both to be empty. Worker offers reject
-direct execution and use the escrowed fulfillment-request path.
+`takeOffer` loads the access, execution, direction, and Quoter from the selected
+`OfferConfig`, and prices from the offer's Pricer: the selected instance, or the
+canonical USD Pricer of the route's managed token. The caller does not choose an
+execution path or Pricer independently of that configuration. Permissioned offers require the embedded approval message and
+signature. Permissionless offers require both to be empty. Whitelisted offers require the
+caller to be on the offer's whitelist and both approval fields to be empty. Offers with Worker
+execution reject `takeOffer` and use the escrowed fulfillment-request path, where
+the worker fills the request, possibly in parts, at the price and fee current at
+each fill. An approval gates request creation only; fills and cancellation need
+none.
 
-Permissioned execution transfers input from the user to the Diamond and output
-from the Diamond or mint directly to the user. Permissionless execution instead
+### Whitelisted offers
+
+A `Whitelisted` offer trades only for the accounts the boss has put on that
+offer's whitelist, as on Solana. The boss (`DEFAULT_ADMIN_ROLE`, the role of every
+other offer setting) manages it:
+
+- `addToWhitelist(offerConfigId, account)` lists `account` and emits
+  `OfferWhitelistEntryAdded(offerConfigId, account)`.
+- `removeFromWhitelist(offerConfigId, account)` removes it and emits
+  `OfferWhitelistEntryRemoved(offerConfigId, account)`.
+- `isWhitelisted(offerConfigId, account)` reads an entry. It is false for any
+  account of an offer that is not Whitelisted or does not exist.
+
+Both setters revert with `OfferConfigNotFoundError` for a missing offer and with
+`OfferNotWhitelistedError(offerConfigId)` for an offer of another access mode.
+Like Solana, where an entry is an account that `add_to_whitelist` creates and
+`remove_from_whitelist` closes, adding a listed account reverts with
+`WhitelistEntryAlreadyExistsError` and removing an absent one with
+`WhitelistEntryNotFoundError`. The zero address is rejected with `ZeroAddressError`,
+because it can never be a caller. `addToWhitelist` also refuses an offer still in
+its pre-instance-ID form with `OfferConfigMigrationRequiredError`; see the upgrade
+notes in `DEPLOYMENT.md`. An entry belongs to one offer: it opens neither another
+offer on the same pair nor the reverse route, and it stays in place while the
+offer is disabled.
+
+The whitelisted account is the `takeOffer` caller (`msg.sender`), the account that
+pays the input and receives the output, which is also the account a permissioned
+approval must name. A router contract that trades for its users is whitelisted
+itself, and its entry does not open the offer to those users calling directly.
+This is Solana's model, where the entry's `user` is whoever signs `take_offer`,
+a wallet or a router PDA trading through CPI. A caller that is not listed gets
+`NotWhitelistedError(offerConfigId, caller)`. An approval is not bound to an
+offer, so it never opens a Whitelisted one, and a listed caller that sends any
+approval field gets `InvalidApprovalError`. Solana ignores an approval sent to a
+whitelisted offer instead of rejecting it; here it is rejected, as on a
+Permissionless offer.
+
+`previewExecution` on a Whitelisted offer answers only listed callers and reverts
+with `NotWhitelistedError` for others, so an integrator quoting through `eth_call`
+must send it from its listed address. Previews of other access modes stay open to
+anyone. Worker requests never reach a Whitelisted offer, because it never has
+Worker execution.
+
+A Whitelisted trade settles directly with the caller, as a permissioned one does,
+and pays the offer's own fee config: the same fee and output as a permissioned
+offer with the same references. Solana's "charges only the base fee" means the
+same: its fee does not depend on access either.
+
+### Access in reads and events
+
+`getOfferConfig` returns the stored `OfferConfig`, every field included:
+`instanceId`, `access`, `execution`, the references, `pressureQuoterId`, and
+`pricerId`. Its selector is the one the earlier twelve-word view had, but its
+return layout is different; `DEPLOYMENT.md` describes the switch.
+
+`OfferConfigCreated` and `OfferExecuted` carry the offer's `OfferAccess` as
+`access` (indexed in `OfferExecuted`), in the position that held the legacy
+`flow` and with the same `uint8` encoding, which leaves the `OfferExecuted` topic
+unchanged. `OfferConfigCreated` changed its topic for other reasons: the custody
+split appended `destinationVaultId`, and the paid-share burn `haircutVaultId`
+(see `DEPLOYMENT.md`):
+
+| Stored modes | Emitted `access` |
+| --- | --- |
+| `Permissioned` + any execution | `0` (`Permissioned`) |
+| `Permissionless` + any execution | `1` (`Permissionless`) |
+| `Whitelisted` + `Instant` | `2` (`Whitelisted`) |
+
+In the legacy `flow` field `2` meant a worker offer; `access` never carries the
+execution. `getOfferConfig` returns it, and `OfferConfigModeSet` carries
+`instanceId`, `access`, and `execution` when an offer is created or migrated.
+
+Permissioned and whitelisted execution transfers input from the user to the
+Diamond and output from the Diamond or mint directly to the user. Permissionless execution instead
 uses the globally configured settlement account for both token legs:
 
 ```text
@@ -190,9 +439,10 @@ output: Diamond or mint -> settlement account -> user
 
 The settlement account must pre-approve the Diamond for every supported token.
 Both legs are atomic, exact-transfer checked, and leave no trade inventory in
-the settlement account. Worker fulfillment remains direct and does not use it.
+the settlement account. Worker fulfillment settles directly from escrow and does
+not use it, whatever the offer's access.
 
-Every direct execution also carries `minimumAmountOut` and `deadline`. Settlement
+Every `takeOffer` execution also carries `minimumAmountOut` and `deadline`. Settlement
 reverts before collecting input when the current quote is below the caller's
 minimum or the deadline has expired.
 
@@ -221,6 +471,35 @@ netInput      = grossInput - fee
 Set it to zero when the fee configuration should have no absolute floor. Since
 the floor is token-denominated, an offer must reference a fee configuration
 that is appropriate for its input token.
+
+### Binding a fee config to input-token decimals
+
+A fee config stores `tokenDecimals`: the input-token decimals its
+`minimumFeeAmount` is meant for. Zero means the config is unbound. An unbound
+config serves offers of any input decimals, as before. Fee configs created
+before this field existed read zero, and `createFeeConfig` always creates an
+unbound config.
+
+`setFeeConfigTokenDecimals(feeConfigId, tokenDecimals)` binds a config. Only
+`DEFAULT_ADMIN_ROLE` can call it. The config must exist, and `tokenDecimals` must
+be between 1 and 18. The binding is set once: a second call reverts with
+`FeeConfigTokenDecimalsAlreadySetError`, even with the same value, and
+`updateFeeConfig` does not change it. Because zero means unbound, a config cannot
+be bound for an input token with 0 decimals.
+
+A bound config only serves offers whose stored `tokenInDecimals` equals its
+`tokenDecimals`. Otherwise the call reverts with
+`FeeConfigTokenDecimalsMismatchError(feeConfigId, feeConfigTokenDecimals,
+offerTokenInDecimals)`. The check runs when an offer is created, when
+`updateOfferConfigReferences` sets its references, and on every execution:
+`takeOffer`, `previewExecution`, both fulfillment request calls, and
+`fulfillWorkerRequest`. Cancelling a worker request does not read the fee
+config, so a decimals mismatch does not block cancelling it.
+
+Offers are not indexed by fee config, so binding does not check the offers that
+already use the config. An existing offer with other input decimals keeps its
+reference, but every execution path reverts for it until its references point to
+another fee config. Check which offers use a config before binding it.
 
 The Prop AMM configuration stored per quoter instance is:
 
@@ -256,11 +535,15 @@ existing buy-netting policy. This fixed-boundary behavior differs from the
 previously inspected Solana volume tracker; the Solana program is not changed here.
 
 For a Prop AMM sell, the raw NAV output is first checked against actual
-Liquidity-vault balance. The configured Liquidity vault's TVL refill target, if
-nonzero, caps the hard-wall reserve:
+source-vault balance. The vault's curve target caps the hard-wall reserve: the
+lower of its refill target and its hard-wall target, ignoring one that is zero.
+With neither set, the curve prices against the whole balance:
 
 ```text
-hardWallReserve   = min(actualLiquidity, TVL * refillTargetBps / 10_000)
+curveTargetBps    = lower nonzero of (refillTargetBps, hardWallTargetBps), else 0
+hardWallReserve   = curveTargetBps == 0
+                    ? actualLiquidity
+                    : min(actualLiquidity, TVL * curveTargetBps / 10_000)
 effectivePressure = decayedPreviousNetSells + currentNetSells + rawSellOutput
 dynamicWall       = actualLiquidity / (1 + sensitivity * effectivePressure / actualLiquidity)
 effectiveLiquidity = min(dynamicWall, hardWallReserve)
@@ -273,20 +556,33 @@ All curve operations use integer fixed-point arithmetic. The fractional-power
 approximation and cadence vectors match the corresponding Solana implementation.
 
 For `AssetToManaged`, the Diamond collects the input asset, accounts the fee in
-the Fee vault, refills the configured Liquidity vault up to its TVL target,
-accounts the remainder in the Proceeds vault, and mints the quoted managed-token
-output. For a permissionless offer the mint recipient is the settlement account,
-whose allowance lets the Diamond transfer the output to the user. The Diamond
-must have the managed token's mint authority; no pre-minted inventory is
-involved.
+the Fee vault, refills the destination vault, accounts the remainder in
+the Proceeds vault, and mints the quoted managed-token output, or pays it from
+the source vault's inventory when the offer has one. For a permissionless offer
+the output recipient is the settlement account, whose allowance lets the Diamond
+transfer the output to the user. A minting offer needs the Diamond to hold the
+managed token's mint authority.
+
+The refill is `min(max(target - balance, 0), netInput * refillShareBps / 10_000)`,
+rounded down, where `netInput` is the input after the fee and the target is the
+vault's `refillTargetBps` of TVL. It is zero when either the target or the share
+is zero: a share of 10,000 fills the whole deficit first, and a share of zero
+disables buy refills. Vaults created before the share existed read zero. The
+boss (`DEFAULT_ADMIN_ROLE`) sets the share and the hard-wall target with
+`setLiquidityVaultSettings(vaultId, refillShareBps, hardWallTargetBps)`,
+Liquidity vaults only, each at most 10,000. `previewExecution` reports
+`liquidityRefillAmount` and `proceedsAmount` as zero; the split is computed at
+settlement and reported in `OfferExecuted`.
 
 Minted managed-token supply is circulating unless its holder is explicitly
 configured as an excluded-supply address.
 
 For `ManagedToAsset`, the Diamond pulls or has already escrowed the managed-token
-input, accounts the input fee, burns the net input, debits the configured
-Liquidity vault, and transfers the asset output. Permissionless execution sends
-that output through the settlement account before it reaches the user.
+input, accounts the input fee, burns the net input (or, with a destination vault,
+accounts it there; a Prop AMM sell with a Haircut vault burns only the paid share
+and accounts the rest there), debits the source vault, and transfers the asset
+output. Permissionless execution sends that output through the settlement account
+before it reaches the user.
 
 Every token transfer used by deposits, settlement, vault withdrawal, and
 request cancellation verifies both sides of the balance change. The sender
@@ -306,8 +602,9 @@ Cancellation returns only the unfilled input.
 - `OnRePricerFacet` configures USD Pricers and embedded vectors.
 - `OnReQuoterFacet` configures NAV and pair-bound Prop AMM instances.
 - `OnReOfferFacet` delegates FeeConfig policy to `LibOnReFeeConfig`,
-  OfferConfig lifecycle to `LibOnReOfferConfig`, and runtime execution to
-  `LibOnReOffer`; it also exposes the canonical gross-input execution preview.
+  OfferConfig lifecycle and offer whitelists to `LibOnReOfferConfig`, and runtime
+  execution to `LibOnReOffer`; it also exposes the canonical gross-input execution
+  preview.
 - `OnReFulfillmentFacet` owns worker request creation, partial fulfillment, and
   cancellation.
 - `OnReConfigurableVaultFacet` owns reusable vault instances, deposits,

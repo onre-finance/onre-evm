@@ -15,6 +15,8 @@ import {
     ConfigurableVaultKind,
     InitializeParams,
     MakeOfferConfigParams,
+    OfferAccess,
+    OfferExecution,
     OfferFlow,
     PricingDenomination,
     PricingVector,
@@ -47,6 +49,7 @@ abstract contract OnReAppTestBase is Test, OnReDiamondTestHelper {
     bytes32 internal feeVaultId;
     bytes32 internal proceedsVaultId;
     bytes32 internal liquidityVaultId;
+    bytes32 internal haircutVaultId;
     bytes32 internal feeConfigId;
     bytes32 internal permissionedOfferId;
     bytes32 internal permissionlessOfferId;
@@ -82,6 +85,7 @@ abstract contract OnReAppTestBase is Test, OnReDiamondTestHelper {
         feeVaultId = app.createConfigurableVault(ConfigurableVaultKind.Fee, 0, vaultDestination, 0);
         proceedsVaultId = app.createConfigurableVault(ConfigurableVaultKind.Proceeds, 0, vaultDestination, 0);
         liquidityVaultId = app.createConfigurableVault(ConfigurableVaultKind.Liquidity, 0, vaultDestination, 0);
+        haircutVaultId = app.createConfigurableVault(ConfigurableVaultKind.Haircut, 0, vaultDestination, 0);
         feeConfigId = app.createFeeConfig(0, 100, 0, feeVaultId);
 
         permissionedOfferId = _makeOffer(
@@ -100,6 +104,9 @@ abstract contract OnReAppTestBase is Test, OnReDiamondTestHelper {
         );
     }
 
+    /// @dev `liquidityVault` has the meaning the single liquidity vault had before custody was split:
+    /// a sell's source, or a buy's destination. A Prop AMM sell, which has no destination here, keeps
+    /// its haircut in the shared Haircut vault.
     function _makeOffer(
         address tokenIn,
         address tokenOut,
@@ -108,17 +115,36 @@ abstract contract OnReAppTestBase is Test, OnReDiamondTestHelper {
         bytes32 feeConfig,
         bytes32 liquidityVault
     ) internal returns (bytes32) {
+        bool isSell = _isRegisteredManagedToken(tokenIn);
         return app.makeOfferConfig(
             MakeOfferConfigParams({
                 tokenIn: tokenIn,
                 tokenOut: tokenOut,
-                flow: flow,
+                instanceId: uint64(uint8(flow)),
+                access: flow == OfferFlow.Permissioned ? OfferAccess.Permissioned : OfferAccess.Permissionless,
+                execution: flow == OfferFlow.Worker ? OfferExecution.Worker : OfferExecution.Instant,
                 quoterId: quoter,
                 feeConfigId: feeConfig,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: liquidityVault
+                sourceVaultId: isSell ? liquidityVault : bytes32(0),
+                destinationVaultId: isSell ? bytes32(0) : liquidityVault,
+                haircutVaultId: isSell && _isPropAmmQuoter(quoter) ? haircutVaultId : bytes32(0),
+                pricerId: bytes32(0)
             })
         );
+    }
+
+    /// @dev Reads `managedTokenConfigs[token].exists` from storage, so a pending `vm.expectRevert`
+    /// still applies to the call that follows.
+    function _isRegisteredManagedToken(address token) internal view returns (bool) {
+        bytes32 slot = keccak256(abi.encode(token, APP_STORAGE_LOCATION));
+        return (uint256(vm.load(address(app), slot)) >> 16) & 0xff != 0;
+    }
+
+    /// @dev Reads `quoters[quoter].kind` from storage, for the same reason as `_isRegisteredManagedToken`.
+    function _isPropAmmQuoter(bytes32 quoter) internal view returns (bool) {
+        bytes32 slot = keccak256(abi.encode(quoter, uint256(APP_STORAGE_LOCATION) + 2));
+        return uint8(uint256(vm.load(address(app), slot))) == uint8(QuoterKind.PropAmm);
     }
 
     function _createConfiguredPropAmm(uint64 instanceId, PropAmmConfig memory config)

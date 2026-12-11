@@ -5,6 +5,7 @@ import {LibOnReStorage} from "../diamond/LibOnReStorage.sol";
 import {
     DuplicateVectorStartTimeError,
     InvalidAmountError,
+    InvalidPricerAprError,
     InvalidVectorOrderError,
     NoActiveVectorError,
     NoChangeError,
@@ -17,6 +18,7 @@ import {
 import {
     AllPricingVectorsDeleted,
     PricerCreated,
+    PricerInstanceCreated,
     PricerEnabledSet,
     PricingVectorAdded,
     PricingVectorDeleted,
@@ -34,12 +36,18 @@ library LibOnRePricer {
     uint8 internal constant MAX_VECTORS = 10;
     // Step pricing projects to the interval end; cap that lookahead at one day.
     uint64 internal constant MAX_PRICE_FIX_DURATION = 1 days;
+    // 100% in APR_SCALE units; matches the Solana program's MAX_PRICER_APR.
+    uint64 internal constant MAX_PRICER_APR = 1_000_000;
 
-    function _createPricer(address managedToken, PricingDenomination denomination) internal returns (bytes32 pricerId) {
+    /// @dev Any number of instances may price one managed token; instance 0 is the canonical one.
+    function _createPricer(address managedToken, PricingDenomination denomination, uint64 instanceId)
+        internal
+        returns (bytes32 pricerId)
+    {
         LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
         LibOnReValidation._requireEnabledManagedToken(managedToken);
 
-        pricerId = OnReIds._pricerId(managedToken, denomination);
+        pricerId = OnReIds._pricerId(managedToken, denomination, instanceId);
         Pricer storage pricer = LibOnReStorage._appStorage().pricers[pricerId];
         if (pricer.exists) revert PricerAlreadyExistsError(pricerId);
 
@@ -48,6 +56,7 @@ library LibOnRePricer {
         pricer.enabled = true;
         pricer.exists = true;
         emit PricerCreated(pricerId, managedToken, denomination);
+        emit PricerInstanceCreated(pricerId, instanceId);
     }
 
     function _addPricingVector(bytes32 pricerId, PricingVector calldata vector) internal {
@@ -59,6 +68,7 @@ library LibOnRePricer {
         ) {
             revert InvalidAmountError();
         }
+        if (vector.apr > MAX_PRICER_APR) revert InvalidPricerAprError(vector.apr);
         if (vector.baseTime > vector.startTime) {
             revert VectorBaseTimeAfterStartTimeError(vector.baseTime, vector.startTime);
         }

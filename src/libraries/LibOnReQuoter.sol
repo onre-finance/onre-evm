@@ -90,8 +90,7 @@ library LibOnReQuoter {
     function _quote(OfferConfig storage offer, uint256 netInputAmount) internal view returns (QuoteResult memory) {
         Quoter storage quoter = LibOnReValidation._requireExecutableQuoter(offer.quoterId);
         QuoterKind kind = quoter.kind;
-        address managedToken = LibOnReValidation._offerManagedToken(offer);
-        uint256 price = LibOnRePricer._currentPrice(OnReIds._usdPricerId(managedToken));
+        uint256 price = LibOnRePricer._currentPrice(LibOnReValidation._offerPricerId(offer));
 
         if (kind == QuoterKind.Nav) {
             return _quoteNav(offer, netInputAmount, price);
@@ -109,10 +108,18 @@ library LibOnReQuoter {
     function _recordExecution(OfferConfig storage offer, uint256 netInputAmount, uint256 price) internal {
         Quoter storage quoter = LibOnReStorage._appStorage().quoters[offer.quoterId];
         QuoterKind kind = quoter.kind;
-        if (kind == QuoterKind.Nav || kind == QuoterKind.NavPermissionless) return;
-        if (kind != QuoterKind.PropAmm) revert UnsupportedQuoterKindError(offer.quoterId, uint8(kind));
+        bytes32 pressureQuoterId;
+        if (kind == QuoterKind.PropAmm) {
+            pressureQuoterId = offer.quoterId;
+        } else if (kind == QuoterKind.Nav || kind == QuoterKind.NavPermissionless) {
+            // A NAV offer is priced at NAV but still feeds the pair tracker it is linked to.
+            pressureQuoterId = offer.pressureQuoterId;
+            if (pressureQuoterId == bytes32(0)) return;
+        } else {
+            revert UnsupportedQuoterKindError(offer.quoterId, uint8(kind));
+        }
 
-        PropAmmState storage state = LibOnReStorage._appStorage().propAmmStates[offer.quoterId];
+        PropAmmState storage state = LibOnReStorage._appStorage().propAmmStates[pressureQuoterId];
         if (offer.direction == OfferDirection.AssetToManaged) {
             LibOnRePropAmm._recordBuy(state, netInputAmount);
             return;
@@ -178,8 +185,10 @@ library LibOnReQuoter {
         return QuoteResult({price: price, amountOut: amountOut});
     }
 
+    /// @dev The NAV output for `netInputAmount` at `price`: a NAV quote, and the raw output a Prop AMM
+    /// sell's curve reduces.
     function _quoteByDirection(OfferConfig storage offer, uint256 netInputAmount, uint256 price)
-        private
+        internal
         view
         returns (uint256)
     {

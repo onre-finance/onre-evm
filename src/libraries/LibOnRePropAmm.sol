@@ -10,9 +10,10 @@ import {
     InvalidPropAmmPairError,
     PropAmmConfigurationRequiredError
 } from "../types/OnReAppErrors.sol";
-import {ConfigurableVault, OfferConfig, PropAmmConfig, PropAmmState} from "../types/OnReTypes.sol";
+import {ConfigurableVault, OfferConfig, OfferDirection, PropAmmConfig, PropAmmState} from "../types/OnReTypes.sol";
 import {LibOnReMarketStats} from "./LibOnReMarketStats.sol";
 import {LibOnRePropAmmMath} from "./LibOnRePropAmmMath.sol";
+import {OnReMath} from "./OnReMath.sol";
 import {MAX_BASIS_POINTS} from "./OnReConstants.sol";
 
 /// @notice Stateful pricing for the Proprietary Automated Market Maker (Prop AMM).
@@ -47,9 +48,11 @@ library LibOnRePropAmm {
         if (state.assetToken == address(0) || state.managedToken == address(0)) {
             revert PropAmmConfigurationRequiredError();
         }
-        bool isBuy = offer.tokenIn == state.assetToken && offer.tokenOut == state.managedToken;
-        bool isSell = offer.tokenIn == state.managedToken && offer.tokenOut == state.assetToken;
-        if (!isBuy && !isSell) {
+        // Match by the offer's stored direction, so the asset and managed roles cannot be swapped.
+        bool isBuy = offer.direction == OfferDirection.AssetToManaged;
+        (address assetToken, address managedToken) =
+            isBuy ? (offer.tokenIn, offer.tokenOut) : (offer.tokenOut, offer.tokenIn);
+        if (assetToken != state.assetToken || managedToken != state.managedToken) {
             revert InvalidPropAmmPairError(quoterId, offer.tokenIn, offer.tokenOut);
         }
     }
@@ -59,18 +62,18 @@ library LibOnRePropAmm {
         view
         returns (uint256)
     {
-        uint256 actualLiquidity =
-            LibOnReStorage._appStorage().configurableVaultBalances[offer.liquidityVaultId][offer.tokenOut];
+        bytes32 sourceVaultId = offer.sourceVaultId;
+        uint256 actualLiquidity = LibOnReStorage._appStorage().configurableVaultBalances[sourceVaultId][offer.tokenOut];
         if (rawAmountOut > actualLiquidity) {
-            revert InsufficientLiquidityError(offer.liquidityVaultId, offer.tokenOut, actualLiquidity, rawAmountOut);
+            revert InsufficientLiquidityError(sourceVaultId, offer.tokenOut, actualLiquidity, rawAmountOut);
         }
         if (actualLiquidity == 0) {
-            revert InsufficientLiquidityError(offer.liquidityVaultId, offer.tokenOut, 0, rawAmountOut);
+            revert InsufficientLiquidityError(sourceVaultId, offer.tokenOut, 0, rawAmountOut);
         }
 
         uint256 hardWallReserve = _hardWallReserve(state, offer, actualLiquidity);
         if (hardWallReserve == 0) {
-            revert InsufficientLiquidityError(offer.liquidityVaultId, offer.tokenOut, 0, rawAmountOut);
+            revert InsufficientLiquidityError(sourceVaultId, offer.tokenOut, 0, rawAmountOut);
         }
 
         uint256 effectiveLiquidity =
@@ -105,15 +108,14 @@ library LibOnRePropAmm {
         view
         returns (uint256)
     {
-        ConfigurableVault storage vault = LibOnReStorage._appStorage().configurableVaults[offer.liquidityVaultId];
-        if (vault.refillTargetBps == 0) return actualLiquidity;
+        ConfigurableVault storage vault = LibOnReStorage._appStorage().configurableVaults[offer.sourceVaultId];
+        uint16 targetBps = OnReMath._curveTargetBps(vault.refillTargetBps, vault.hardWallTargetBps);
+        if (targetBps == 0) return actualLiquidity;
 
         uint256 tvl = LibOnReMarketStats._currentTvl(state.managedToken);
         uint8 managedDecimals = LibOnReStorage._appStorage().managedTokenConfigs[state.managedToken].decimals;
         uint256 targetReserve = Math.mulDiv(
-            tvl,
-            uint256(vault.refillTargetBps) * 10 ** offer.tokenOutDecimals,
-            uint256(MAX_BASIS_POINTS) * 10 ** managedDecimals
+            tvl, uint256(targetBps) * 10 ** offer.tokenOutDecimals, uint256(MAX_BASIS_POINTS) * 10 ** managedDecimals
         );
         return actualLiquidity < targetReserve ? actualLiquidity : targetReserve;
     }

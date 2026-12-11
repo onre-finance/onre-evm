@@ -110,7 +110,10 @@ contract InitializeBuffer is OfferConfiguration {
             "Named vault does not match BUFFER role/token"
         );
         require(definition.withdrawalDestination != address(0), "BUFFER vault destination not set");
-        require(definition.refillTargetBps == 0, "BUFFER vault refill target must be zero");
+        require(
+            definition.refillTargetBps == 0 && definition.refillShareBps == 0 && definition.hardWallTargetBps == 0,
+            "BUFFER vault refill settings must be zero"
+        );
     }
 
     function _configureVault(bytes32 vaultId, VaultDefinition memory definition) private {

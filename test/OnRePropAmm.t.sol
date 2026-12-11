@@ -78,7 +78,7 @@ contract OnRePropAmmTest is OnReAppTestBase {
 
         vm.expectRevert(PropAmmConfigurationRequiredError.selector);
         app.updateOfferConfigReferences(
-            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, liquidityVaultId
+            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId, bytes32(0)
         );
 
         PropAmmConfig memory config = _basePropAmmTestConfig();
@@ -198,15 +198,18 @@ contract OnRePropAmmTest is OnReAppTestBase {
         assertEq(harness.utilizationPower(utilization, exponentSteps * 10_000), expected);
     }
 
-    function test_PropAmmIsPermissionlessAndBoundToItsPair() public {
+    function test_PropAmmSuitsAnyAccessAndIsBoundToItsPair() public {
         bytes32 propAmmId = _createConfiguredPropAmm(0, _basePropAmmTestConfig());
 
-        vm.expectRevert(InvalidFlowQuoterError.selector);
-        app.updateOfferConfigReferences(permissionedOfferId, propAmmId, feeConfigId, proceedsVaultId, liquidityVaultId);
+        app.updateOfferConfigReferences(
+            permissionedOfferId, propAmmId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId, bytes32(0)
+        );
+        assertEq(app.getOfferConfig(permissionedOfferId).quoterId, propAmmId);
 
         MockUsd alternativeUsd = new MockUsd();
-        bytes32 expectedOfferId =
-            OnReIds._offerConfigId(address(alternativeUsd), address(managedToken), OfferFlow.Permissionless);
+        bytes32 expectedOfferId = OnReIds._offerConfigId(
+            address(alternativeUsd), address(managedToken), uint64(uint8(OfferFlow.Permissionless))
+        );
         vm.expectRevert(
             abi.encodeWithSelector(
                 InvalidPropAmmPairError.selector, propAmmId, address(alternativeUsd), address(managedToken)
@@ -216,11 +219,16 @@ contract OnRePropAmmTest is OnReAppTestBase {
             MakeOfferConfigParams({
                 tokenIn: address(alternativeUsd),
                 tokenOut: address(managedToken),
-                flow: OfferFlow.Permissionless,
+                instanceId: uint64(uint8(OfferFlow.Permissionless)),
+                access: OfferAccess.Permissionless,
+                execution: OfferExecution.Instant,
                 quoterId: propAmmId,
                 feeConfigId: feeConfigId,
                 proceedsVaultId: proceedsVaultId,
-                liquidityVaultId: liquidityVaultId
+                sourceVaultId: bytes32(0),
+                destinationVaultId: liquidityVaultId,
+                haircutVaultId: bytes32(0),
+                pricerId: bytes32(0)
             })
         );
         vm.expectRevert(abi.encodeWithSelector(OfferConfigNotFoundError.selector, expectedOfferId));
@@ -273,7 +281,7 @@ contract OnRePropAmmTest is OnReAppTestBase {
     function test_PropAmmBuyUsesNavAndRelievesSharedInstancePressure() public {
         bytes32 propAmmId = _createConfiguredPropAmm(0, _basePropAmmTestConfig());
         app.updateOfferConfigReferences(
-            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, liquidityVaultId
+            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId, bytes32(0)
         );
         bytes32 sellOfferId = _makeOffer(
             address(managedToken), address(usd), OfferFlow.Permissionless, propAmmId, feeConfigId, liquidityVaultId
@@ -341,7 +349,7 @@ contract OnRePropAmmTest is OnReAppTestBase {
         config.epochDurationSeconds = 100;
         bytes32 propAmmId = _createConfiguredPropAmm(0, config);
         app.updateOfferConfigReferences(
-            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, liquidityVaultId
+            permissionlessOfferId, propAmmId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId, bytes32(0)
         );
         bytes32 sellOfferId = _makeOffer(
             address(managedToken), address(usd), OfferFlow.Permissionless, propAmmId, feeConfigId, liquidityVaultId

@@ -2,10 +2,13 @@
 pragma solidity 0.8.35;
 
 import {OnReIds} from "../../src/libraries/OnReIds.sol";
+import {MAX_TOKEN_DECIMALS} from "../../src/libraries/OnReConstants.sol";
 import {OnReOps} from "./OnReOps.sol";
 import {
     ConfigurableVaultKind,
     OfferDirection,
+    OfferAccess,
+    OfferExecution,
     OfferFlow,
     PricingDenomination,
     PricingVector,
@@ -38,6 +41,9 @@ abstract contract OfferConfiguration is OnReOps {
         uint64 instanceId;
         address withdrawalDestination;
         uint16 refillTargetBps;
+        // Liquidity vaults only; optional in the config, zero when absent.
+        uint16 refillShareBps;
+        uint16 hardWallTargetBps;
         // Nonzero for vaults created by initializeBuffer; instance IDs are BUFFER's fixed 0/1/2 roles.
         address bufferManagedToken;
     }
@@ -48,6 +54,8 @@ abstract contract OfferConfiguration is OnReOps {
         uint16 basisPoints;
         uint256 minimumFeeAmount;
         string feeVault;
+        // Input-token decimals to bind the config to; optional in the config, zero (unbound) when absent.
+        uint8 tokenDecimals;
     }
 
     struct OfferDefinition {
@@ -55,13 +63,23 @@ abstract contract OfferConfiguration is OnReOps {
         address managedToken;
         address assetToken;
         OfferDirection direction;
-        OfferFlow flow;
+        uint64 instanceId;
+        OfferAccess access;
+        OfferExecution execution;
         string pricer;
         string quoter;
         string feeConfig;
         string proceedsVault;
-        string liquidityVault;
+        // Liquidity vault names, "none" when absent; see `_offerCustody`.
+        string sourceVault;
+        string destinationVault;
+        // Haircut vault name, "none" when absent; optional in the config. Prop AMM sells without a
+        // destination require one and every other offer must omit it.
+        string haircutVault;
         bool enabled;
+        // Whitelisted offers only; optional in the config, empty when absent. Setup adds the
+        // accounts missing from the offer's whitelist and never removes one.
+        address[] whitelist;
     }
 
     struct Configuration {
@@ -78,7 +96,7 @@ abstract contract OfferConfiguration is OnReOps {
         return _parseOfferConfiguration(json);
     }
 
-    function _parseOfferConfiguration(string memory json) internal pure returns (Configuration memory config) {
+    function _parseOfferConfiguration(string memory json) internal view returns (Configuration memory config) {
         string[] memory names = vm.parseJsonKeys(json, ".pricers");
         config.pricers = new PricerDefinition[](names.length);
         for (uint256 i; i < names.length; ++i) {
@@ -131,14 +149,7 @@ abstract contract OfferConfiguration is OnReOps {
         names = vm.parseJsonKeys(json, ".feeConfigs");
         config.feeConfigs = new FeeDefinition[](names.length);
         for (uint256 i; i < names.length; ++i) {
-            string memory p = _path("feeConfigs", names[i]);
-            config.feeConfigs[i] = FeeDefinition({
-                name: names[i],
-                instanceId: _u64(json, string.concat(p, ".instanceId")),
-                basisPoints: _u16(json, string.concat(p, ".basisPoints")),
-                minimumFeeAmount: vm.parseJsonUint(json, string.concat(p, ".minimumFeeAmount")),
-                feeVault: vm.parseJsonString(json, string.concat(p, ".feeVault"))
-            });
+            config.feeConfigs[i] = _parseFeeDefinition(json, names[i]);
         }
         names = vm.parseJsonKeys(json, ".offers");
         config.offers = new OfferDefinition[](names.length);
@@ -149,13 +160,22 @@ abstract contract OfferConfiguration is OnReOps {
             offer.managedToken = vm.parseJsonAddress(json, string.concat(p, ".managedToken"));
             offer.assetToken = vm.parseJsonAddress(json, string.concat(p, ".assetToken"));
             offer.direction = _direction(vm.parseJsonString(json, string.concat(p, ".direction")));
-            offer.flow = _flow(vm.parseJsonString(json, string.concat(p, ".flow")));
+            (offer.instanceId, offer.access, offer.execution) = _offerIdentity(json, p);
             offer.pricer = vm.parseJsonString(json, string.concat(p, ".pricer"));
             offer.quoter = vm.parseJsonString(json, string.concat(p, ".quoter"));
             offer.feeConfig = vm.parseJsonString(json, string.concat(p, ".feeConfig"));
             offer.proceedsVault = vm.parseJsonString(json, string.concat(p, ".proceedsVault"));
-            offer.liquidityVault = vm.parseJsonString(json, string.concat(p, ".liquidityVault"));
+            (offer.sourceVault, offer.destinationVault) = _offerCustody(json, p, offer.direction);
+            offer.haircutVault = _haircutVault(json, p);
             offer.enabled = vm.parseJsonBool(json, string.concat(p, ".enabled"));
+            if (vm.keyExistsJson(json, string.concat(p, ".whitelist"))) {
+                require(offer.access == OfferAccess.Whitelisted, "Only whitelisted offers have a whitelist");
+                offer.whitelist = vm.parseJsonAddressArray(json, string.concat(p, ".whitelist"));
+            }
+            require(
+                offer.access != OfferAccess.Whitelisted || offer.execution == OfferExecution.Instant,
+                "Whitelisted offers require instant execution"
+            );
             config.offers[i] = offer;
         }
     }
@@ -180,10 +200,41 @@ abstract contract OfferConfiguration is OnReOps {
         vault.refillTargetBps = _u16(json, string.concat(p, ".refillTargetBps"));
         string[] memory keys = vm.parseJsonKeys(json, p);
         for (uint256 i; i < keys.length; ++i) {
-            if (!_is(keys[i], "bufferManagedToken")) continue;
-            vault.bufferManagedToken = vm.parseJsonAddress(json, string.concat(p, ".bufferManagedToken"));
-            require(vault.bufferManagedToken != address(0), "BUFFER managed token not set");
-            break;
+            if (_is(keys[i], "refillShareBps")) {
+                vault.refillShareBps = _u16(json, string.concat(p, ".refillShareBps"));
+            } else if (_is(keys[i], "hardWallTargetBps")) {
+                vault.hardWallTargetBps = _u16(json, string.concat(p, ".hardWallTargetBps"));
+            } else if (_is(keys[i], "bufferManagedToken")) {
+                vault.bufferManagedToken = vm.parseJsonAddress(json, string.concat(p, ".bufferManagedToken"));
+                require(vault.bufferManagedToken != address(0), "BUFFER managed token not set");
+            }
+        }
+        require(
+            vault.kind == ConfigurableVaultKind.Liquidity
+                || (vault.refillShareBps == 0 && vault.hardWallTargetBps == 0),
+            "Only Liquidity vaults have refillShareBps or hardWallTargetBps"
+        );
+    }
+
+    function _parseFeeDefinition(string memory json, string memory name)
+        internal
+        pure
+        returns (FeeDefinition memory fee)
+    {
+        string memory p = _path("feeConfigs", name);
+        fee.name = name;
+        fee.instanceId = _u64(json, string.concat(p, ".instanceId"));
+        fee.basisPoints = _u16(json, string.concat(p, ".basisPoints"));
+        fee.minimumFeeAmount = vm.parseJsonUint(json, string.concat(p, ".minimumFeeAmount"));
+        fee.feeVault = vm.parseJsonString(json, string.concat(p, ".feeVault"));
+        string[] memory keys = vm.parseJsonKeys(json, p);
+        for (uint256 i; i < keys.length; ++i) {
+            if (_is(keys[i], "tokenDecimals")) {
+                uint16 tokenDecimals = _u16(json, string.concat(p, ".tokenDecimals"));
+                require(tokenDecimals <= MAX_TOKEN_DECIMALS, "Fee config tokenDecimals exceeds maximum");
+                // forge-lint: disable-next-line(unsafe-typecast)
+                fee.tokenDecimals = uint8(tokenDecimals);
+            }
         }
     }
 
@@ -207,6 +258,11 @@ abstract contract OfferConfiguration is OnReOps {
             }
         }
         revert("Invalid BUFFER vault kind/instanceId");
+    }
+
+    /// @dev The vault that holds the offer's asset token: a sell's source, or a buy's destination.
+    function _assetVault(OfferDefinition memory offer) internal pure returns (string memory) {
+        return offer.direction == OfferDirection.ManagedToAsset ? offer.sourceVault : offer.destinationVault;
     }
 
     function _liquidityVaultId(Configuration memory config, string memory name) internal pure returns (bytes32) {
@@ -255,6 +311,81 @@ abstract contract OfferConfiguration is OnReOps {
         return keccak256(bytes(a)) == keccak256(bytes(b));
     }
 
+    /// Offers are identified by `instanceId` and state `access` and `execution` explicitly.
+    /// The legacy `flow` key is still accepted on its own: such an offer was created before
+    /// instance IDs and is the instance equal to its flow ordinal.
+    function _offerIdentity(string memory json, string memory p)
+        private
+        view
+        returns (uint64 instanceId, OfferAccess access, OfferExecution execution)
+    {
+        bool hasAccess = vm.keyExistsJson(json, string.concat(p, ".access"));
+        bool hasExecution = vm.keyExistsJson(json, string.concat(p, ".execution"));
+        if (vm.keyExistsJson(json, string.concat(p, ".flow"))) {
+            require(!hasAccess && !hasExecution, "Use either flow or access and execution");
+            OfferFlow flow = _flow(vm.parseJsonString(json, string.concat(p, ".flow")));
+            instanceId = vm.keyExistsJson(json, string.concat(p, ".instanceId"))
+                ? _u64(json, string.concat(p, ".instanceId"))
+                : uint64(uint8(flow));
+            access = flow == OfferFlow.Permissioned ? OfferAccess.Permissioned : OfferAccess.Permissionless;
+            execution = flow == OfferFlow.Worker ? OfferExecution.Worker : OfferExecution.Instant;
+            return (instanceId, access, execution);
+        }
+        require(hasAccess && hasExecution, "Offer access and execution not set");
+        instanceId = _u64(json, string.concat(p, ".instanceId"));
+        access = _access(vm.parseJsonString(json, string.concat(p, ".access")));
+        execution = _execution(vm.parseJsonString(json, string.concat(p, ".execution")));
+    }
+
+    /// Offers name their custody with `sourceVault` and `destinationVault`, "none" when absent. One
+    /// of them may be omitted and then reads "none". The legacy `liquidityVault` key is still
+    /// accepted on its own, with its old meaning: a sell's source, or a buy's destination.
+    function _offerCustody(string memory json, string memory p, OfferDirection direction)
+        private
+        view
+        returns (string memory sourceVault, string memory destinationVault)
+    {
+        bool hasSource = vm.keyExistsJson(json, string.concat(p, ".sourceVault"));
+        bool hasDestination = vm.keyExistsJson(json, string.concat(p, ".destinationVault"));
+        if (vm.keyExistsJson(json, string.concat(p, ".liquidityVault"))) {
+            require(!hasSource && !hasDestination, "Use either liquidityVault or sourceVault and destinationVault");
+            string memory liquidityVault = vm.parseJsonString(json, string.concat(p, ".liquidityVault"));
+            return direction == OfferDirection.ManagedToAsset ? (liquidityVault, "none") : ("none", liquidityVault);
+        }
+        require(hasSource || hasDestination, "Offer custody vaults not set");
+        sourceVault = hasSource ? vm.parseJsonString(json, string.concat(p, ".sourceVault")) : "none";
+        destinationVault = hasDestination ? vm.parseJsonString(json, string.concat(p, ".destinationVault")) : "none";
+    }
+
+    /// Offers name their Haircut vault with `haircutVault`; omitted, it reads "none".
+    function _haircutVault(string memory json, string memory p) private view returns (string memory) {
+        string memory key = string.concat(p, ".haircutVault");
+        return vm.keyExistsJson(json, key) ? vm.parseJsonString(json, key) : "none";
+    }
+
+    /// Only instant permissionless trades route through the settlement account.
+    function _usesSettlementAccount(OfferDefinition memory offer) internal pure returns (bool) {
+        return offer.access == OfferAccess.Permissionless && offer.execution == OfferExecution.Instant;
+    }
+
+    function _offerId(OfferDefinition memory offer) internal pure returns (bytes32) {
+        (address tokenIn, address tokenOut) = _tokens(offer);
+        return OnReIds._offerConfigId(tokenIn, tokenOut, offer.instanceId);
+    }
+
+    function _access(string memory name) private pure returns (OfferAccess) {
+        if (_is(name, "permissionless")) return OfferAccess.Permissionless;
+        if (_is(name, "permissioned")) return OfferAccess.Permissioned;
+        if (_is(name, "whitelisted")) return OfferAccess.Whitelisted;
+        revert("Unknown offer access");
+    }
+
+    function _execution(string memory name) private pure returns (OfferExecution) {
+        if (_is(name, "instant")) return OfferExecution.Instant;
+        if (_is(name, "worker")) return OfferExecution.Worker;
+        revert("Unknown offer execution");
+    }
+
     function _flow(string memory name) private pure returns (OfferFlow) {
         if (_is(name, "permissionless")) return OfferFlow.Permissionless;
         if (_is(name, "permissioned")) return OfferFlow.Permissioned;
@@ -280,6 +411,7 @@ abstract contract OfferConfiguration is OnReOps {
         if (_is(name, "proceeds")) return ConfigurableVaultKind.Proceeds;
         if (_is(name, "liquidity")) return ConfigurableVaultKind.Liquidity;
         if (_is(name, "bufferReserve")) return ConfigurableVaultKind.BufferReserve;
+        if (_is(name, "haircut")) return ConfigurableVaultKind.Haircut;
         revert("Unknown vault kind");
     }
 

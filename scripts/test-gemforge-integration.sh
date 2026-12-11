@@ -16,6 +16,8 @@ readonly ADMIN="0x90F79bf6EB2c4f870365E785982E1f101E93b906"
 readonly WORKER="0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"
 readonly APPROVER_1="0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc"
 readonly APPROVER_2="0x976EA74026E726554dB657fA54763abd0C3a0aa9"
+readonly NEXT_UPGRADER_KEY="$(cast wallet private-key "$MNEMONIC" 7)"
+readonly NEXT_UPGRADER="$(cast wallet address --private-key "$NEXT_UPGRADER_KEY")"
 readonly CREATE3_SALT="0x1111111111111111111111111111111111111111111111111111111111111111"
 readonly GEMFORGE_CONFIG="test/integration/gemforge.config.cjs"
 readonly IMPLEMENTATION_SLOT="0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
@@ -96,6 +98,22 @@ send_as_boss() {
   cast send --rpc-url "$RPC_URL" --private-key "$BOSS_KEY" "$@" >/dev/null
 }
 
+send_as() {
+  local key="$1"
+  shift
+  cast send --rpc-url "$RPC_URL" --private-key "$key" "$@" >/dev/null
+}
+
+# Fails unless the transaction reverts.
+assert_reverts() {
+  local label="$1"
+  local key="$2"
+  shift 2
+  if cast send --rpc-url "$RPC_URL" --private-key "$key" "$@" >/dev/null 2>&1; then
+    fail "$label: expected a revert"
+  fi
+}
+
 deploy_contract() {
   local output
   output="$(forge create --broadcast --rpc-url "$RPC_URL" --private-key "$DEPLOYER_KEY" "$@")"
@@ -158,6 +176,10 @@ assert_eq "true" "$(call "$diamond" 'hasRole(bytes32,address)(bool)' "$admin_rol
 assert_eq "true" "$(call "$diamond" 'hasRole(bytes32,address)(bool)' "$worker_role" "$WORKER")" "worker role"
 assert_eq "true" "$(call "$diamond" 'hasRole(bytes32,address)(bool)' "$upgrader_role" "$UPGRADER")" "final upgrader role"
 assert_eq "false" "$(call "$diamond" 'hasRole(bytes32,address)(bool)' "$upgrader_role" "$DEPLOYER")" "bootstrap upgrader handoff"
+assert_address_eq "$UPGRADER" "$(call "$diamond" 'upgrader()(address)')" "single upgrader"
+assert_address_eq "0x0000000000000000000000000000000000000000" "$(call "$diamond" 'pendingUpgrader()(address)')" "no pending upgrader"
+assert_reverts "boss grants UPGRADER_ROLE" "$BOSS_KEY" "$diamond" 'grantRole(bytes32,address)' "$upgrader_role" "$BOSS"
+assert_reverts "boss starts an upgrader transfer" "$BOSS_KEY" "$diamond" 'beginUpgraderTransfer(address)' "$BOSS"
 app_config="$(call "$diamond" 'appConfig()(bool,address,address)')"
 printf '%s\n' "$app_config" | grep -qi "$APPROVER_1" || fail "initializer approver 1 was not stored"
 printf '%s\n' "$app_config" | grep -qi "$APPROVER_2" || fail "initializer approver 2 was not stored"
@@ -249,6 +271,15 @@ assert_eq "2" "$(call "$diamond" 'integrationVersion()(uint256)')" "replaced sel
 assert_eq "22" "$(call "$diamond" 'addedInV2()(uint256)')" "added selector"
 assert_eq "42" "$(call "$diamond" 'integrationValue()(uint256)')" "state after v2"
 
+echo "Handing the upgrader over in two steps..."
+send "$diamond" 'beginUpgraderTransfer(address)' "$NEXT_UPGRADER"
+assert_address_eq "$NEXT_UPGRADER" "$(call "$diamond" 'pendingUpgrader()(address)')" "pending upgrader"
+assert_eq "false" "$(call "$diamond" 'hasRole(bytes32,address)(bool)' "$upgrader_role" "$NEXT_UPGRADER")" "pending upgrader holds no role"
+send_as "$NEXT_UPGRADER_KEY" "$diamond" 'acceptUpgraderTransfer()'
+assert_address_eq "$NEXT_UPGRADER" "$(call "$diamond" 'upgrader()(address)')" "upgrader after hand-over"
+assert_eq "false" "$(call "$diamond" 'hasRole(bytes32,address)(bool)' "$upgrader_role" "$UPGRADER")" "previous upgrader role"
+assert_eq "true" "$(call "$diamond" 'hasRole(bytes32,address)(bool)' "$upgrader_role" "$NEXT_UPGRADER")" "new upgrader role"
+
 echo "Generating and executing v3 multi-selector removal calldata..."
 build_fixture v3
 v3_output="$(deploy_fixture v3)"
@@ -256,7 +287,8 @@ printf '%s\n' "$v3_output"
 printf '%s\n' "$v3_output" | grep -q 'Remove = 1' || fail "v3 did not generate a removal cut"
 v3_data="$(manual_cut_data "$v3_output")"
 [[ "$v3_data" == 0x* ]] || fail "Gemforge did not output v3 manual-cut calldata"
-send "$diamond" --data "$v3_data"
+assert_reverts "previous upgrader cuts" "$UPGRADER_KEY" "$diamond" --data "$v3_data"
+send_as "$NEXT_UPGRADER_KEY" "$diamond" --data "$v3_data"
 assert_eq "3" "$(call "$diamond" 'integrationVersion()(uint256)')" "v3 selector"
 assert_eq "42" "$(call "$diamond" 'integrationValue()(uint256)')" "state after v3"
 
@@ -266,7 +298,9 @@ for signature in 'legacyOne()' 'legacyTwo()'; do
 done
 
 # Successful upgrades plus unchanged initialized roles prove init calldata was not replayed.
-assert_eq "true" "$(call "$diamond" 'hasRole(bytes32,address)(bool)' "$upgrader_role" "$UPGRADER")" "upgrader after upgrades"
+assert_address_eq "$NEXT_UPGRADER" "$(call "$diamond" 'upgrader()(address)')" "upgrader after upgrades"
+assert_eq "true" "$(call "$diamond" 'hasRole(bytes32,address)(bool)' "$upgrader_role" "$NEXT_UPGRADER")" "upgrader role after upgrades"
+assert_eq "false" "$(call "$diamond" 'hasRole(bytes32,address)(bool)' "$upgrader_role" "$UPGRADER")" "previous upgrader role after upgrades"
 assert_eq "false" "$(call "$diamond" 'hasRole(bytes32,address)(bool)' "$upgrader_role" "$DEPLOYER")" "bootstrap role after upgrades"
 for index in "${!protected_signatures[@]}"; do
   signature="${protected_signatures[$index]}"

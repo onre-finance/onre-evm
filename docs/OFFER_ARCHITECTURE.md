@@ -40,7 +40,7 @@ flowchart TB
         AppConfig["<b>Application configuration</b><br/>kill switch<br/>approvers<br/>permissionless settlement account"]
         TokenConfig["<b>ManagedTokenConfig</b><br/>enabled<br/>decimals"]
         MarketStats["<b>MarketStats</b><br/>derived view - not stored<br/>APY<br/>circulating supply<br/>USD NAV<br/>NAV adjustment<br/>TVL"]
-        Roles["<b>Application roles</b><br/>DEFAULT_ADMIN_ROLE - exactly one boss, two-step transfer<br/>ADMIN_ROLE - emergency activation only<br/>WORKER_ROLE - fulfill or cancel requests<br/>UPGRADER_ROLE - Diamond cuts, may also be the boss"]
+        Roles["<b>Application roles</b><br/>DEFAULT_ADMIN_ROLE - exactly one boss, two-step transfer<br/>ADMIN_ROLE - emergency activation only<br/>WORKER_ROLE - fulfill or cancel requests<br/>UPGRADER_ROLE - exactly one upgrader, Diamond cuts, two-step transfer by the upgrader"]
         DiamondCut["<b>Diamond upgrades</b><br/>add, replace, or remove selectors"]
     end
 
@@ -596,7 +596,9 @@ Cancellation returns only the unfilled input.
 
 ## Diamond boundaries
 
-- `DiamondCutFacet` requires `UPGRADER_ROLE`; the boss may also hold that role.
+- `DiamondCutFacet` requires `UPGRADER_ROLE`, which only the single upgrader
+  holds: the check reads the upgrader slot, not the role entries, and the boss
+  cannot grant or revoke it (see `ARCHITECTURE.md`).
 - `diamondCut` routing cannot be removed, so an upgrade cannot accidentally
   delete the only upgrade entry point; replacement remains available.
 - `OnRePricerFacet` configures USD Pricers and embedded vectors.

@@ -20,10 +20,21 @@ import {
     BothApproversFilledError,
     NoChangeError,
     NotPendingBossError,
+    NotPendingUpgraderError,
     UnsupportedRoleError,
+    UpgraderRoleManagedSeparatelyError,
     ZeroAddressError
 } from "../src/types/OnReAppErrors.sol";
-import {BossTransferCancelled, BossTransferStarted, BossTransferred} from "../src/types/OnReAppEvents.sol";
+import {
+    BossTransferCancelled,
+    BossTransferStarted,
+    BossTransferred,
+    UpgraderTransferCancelled,
+    UpgraderTransferStarted,
+    UpgraderTransferred
+} from "../src/types/OnReAppEvents.sol";
+import {OnReAccessControlFacet} from "../src/facets/OnReAccessControlFacet.sol";
+import {LibOnReAccessControl} from "../src/libraries/LibOnReAccessControl.sol";
 import {InitializeParams, MarketStats, ManagedTokenConfig} from "../src/types/OnReTypes.sol";
 import {OnReDiamondTestHelper} from "./helpers/OnReDiamondTestHelper.sol";
 
@@ -123,6 +134,8 @@ contract OnReDiamondTest is Test, OnReDiamondTestHelper {
         assertTrue(app.hasRole(workerRole, worker));
         assertTrue(app.hasRole(upgraderRole, upgrader));
         assertFalse(app.hasRole(upgraderRole, boss));
+        assertEq(app.upgrader(), upgrader);
+        assertEq(app.pendingUpgrader(), address(0));
 
         vm.expectEmit(true, true, true, true, address(app));
         emit IAccessControl.RoleGranted(adminRole, other, boss);
@@ -185,9 +198,6 @@ contract OnReDiamondTest is Test, OnReDiamondTestHelper {
         vm.expectRevert(BossRoleManagedSeparatelyError.selector);
         vm.prank(boss);
         app.renounceRole(defaultAdminRole, boss);
-        vm.prank(boss);
-        app.grantRole(upgraderRole, boss);
-        assertTrue(app.hasRole(upgraderRole, boss));
 
         vm.expectRevert(
             abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, other, defaultAdminRole)
@@ -212,9 +222,6 @@ contract OnReDiamondTest is Test, OnReDiamondTestHelper {
         vm.prank(boss);
         app.beginBossTransfer(other);
         assertEq(app.pendingBoss(), other);
-        vm.prank(boss);
-        app.grantRole(upgraderRole, other);
-        assertTrue(app.hasRole(upgraderRole, other));
 
         vm.expectRevert(NoChangeError.selector);
         vm.prank(boss);
@@ -257,7 +264,10 @@ contract OnReDiamondTest is Test, OnReDiamondTestHelper {
         assertEq(app.pendingBoss(), address(0));
         assertFalse(app.hasRole(defaultAdminRole, boss));
         assertTrue(app.hasRole(defaultAdminRole, other));
-        assertTrue(app.hasRole(upgraderRole, other));
+        // The boss transfer leaves the upgrader alone.
+        assertEq(app.upgrader(), upgrader);
+        assertTrue(app.hasRole(upgraderRole, upgrader));
+        assertFalse(app.hasRole(upgraderRole, other));
 
         vm.expectRevert(
             abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, boss, defaultAdminRole)
@@ -371,21 +381,266 @@ contract OnReDiamondTest is Test, OnReDiamondTestHelper {
         assertEq(separate.code.length > 0, true);
     }
 
-    function test_InitializerHandsOffTheBootstrapUpgraderGrant() public {
-        // `app` was deployed by this contract, so this contract held the bootstrap
-        // UPGRADER_ROLE granted by the proxy constructor and signed the first cut,
-        // exactly as the Gemforge deploy wallet does. The initializer must have
-        // taken that grant back once the configured upgrader was in place.
+    function test_ProxyConstructorMakesTheDeployerTheUpgrader() public {
+        bytes32 upgraderRole = app.UPGRADER_ROLE();
+        vm.expectEmit(true, true, true, true);
+        emit IAccessControl.RoleGranted(upgraderRole, address(this), address(this));
+        vm.expectEmit(true, true, false, false);
+        emit UpgraderTransferred(address(0), address(this));
+        DiamondProxy bare = new DiamondProxy(address(this));
+
+        // The bare proxy has no access-control facet yet, so read its storage.
+        assertEq(_accessControlWord(address(bare), 3), uint256(uint160(address(this))));
+        assertEq(_accessControlWord(address(bare), 4), 0);
+        // It installs the current `DiamondCutFacet`, whose check reads the upgrader slot.
+        address cutFacet = IDiamondLoupe(address(bare)).facetAddress(IDiamondCut.diamondCut.selector);
+        assertEq(cutFacet.codehash, keccak256(type(DiamondCutFacet).runtimeCode));
+        // Its only cut authority is the deployer.
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, other, upgraderRole)
+        );
+        vm.prank(other);
+        IDiamondCut(address(bare)).diamondCut(new IDiamondCut.FacetCut[](0), address(0), "");
+    }
+
+    function test_InitializerHandsTheBootstrapUpgraderToTheConfiguredOne() public {
+        // `app` was deployed by this contract, so this contract was the bootstrap upgrader set
+        // by the proxy constructor and signed the first cut, exactly as the Gemforge deploy
+        // wallet does. The initializer must have replaced it with the configured upgrader.
         bytes32 upgraderRole = app.UPGRADER_ROLE();
         assertFalse(app.hasRole(upgraderRole, address(this)));
         assertTrue(app.hasRole(upgraderRole, upgrader));
+        assertEq(app.upgrader(), upgrader);
+        assertEq(app.pendingUpgrader(), address(0));
 
-        // A deployer that is itself the configured upgrader keeps the role.
-        InitializeParams memory params = InitializeParams({
+        InitializeParams memory params = _defaultParams(boss);
+        DiamondProxy bare = new DiamondProxy(address(this));
+        OnReDiamondInit init = new OnReDiamondInit();
+        vm.expectEmit(true, true, true, true, address(bare));
+        emit IAccessControl.RoleRevoked(upgraderRole, address(this), address(this));
+        vm.expectEmit(true, true, true, true, address(bare));
+        emit IAccessControl.RoleGranted(upgraderRole, params.upgrader, address(this));
+        vm.expectEmit(true, true, false, false, address(bare));
+        emit UpgraderTransferred(address(this), params.upgrader);
+        _cutBare(bare, address(init), abi.encodeCall(OnReDiamondInit.init, (params)));
+        assertEq(_accessControlWord(address(bare), 3), uint256(uint160(params.upgrader)));
+
+        // A deployer that is itself the configured upgrader stays the upgrader.
+        params = InitializeParams({
             boss: boss, admin: admin, worker: worker, upgrader: address(this), approvers: new address[](0)
         });
         IDiamondProxy retained = _deployDiamondApp(params);
         assertTrue(retained.hasRole(upgraderRole, address(this)));
+        assertEq(retained.upgrader(), address(this));
+    }
+
+    function test_InitializerDropsATransferTheBootstrapUpgraderStarted() public {
+        // The bootstrap upgrader installs the transfer functions in an earlier cut and nominates
+        // someone before the initializing cut.
+        DiamondProxy bare = new DiamondProxy(address(this));
+        IDiamondProxy bareApp = IDiamondProxy(address(bare));
+        bytes4[] memory selectors = new bytes4[](3);
+        selectors[0] = IDiamondProxy.beginUpgraderTransfer.selector;
+        selectors[1] = IDiamondProxy.acceptUpgraderTransfer.selector;
+        selectors[2] = IDiamondProxy.pendingUpgrader.selector;
+        IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](1);
+        cut[0] = IDiamondCut.FacetCut({
+            facetAddress: address(new OnReAccessControlFacet()),
+            action: IDiamondCut.FacetCutAction.Add,
+            functionSelectors: selectors
+        });
+        IDiamondCut(address(bare)).diamondCut(cut, address(0), "");
+        bareApp.beginUpgraderTransfer(other);
+        assertEq(bareApp.pendingUpgrader(), other);
+
+        InitializeParams memory params = _defaultParams(boss);
+        vm.expectEmit(true, true, false, false, address(bare));
+        emit UpgraderTransferCancelled(address(this), other);
+        vm.expectEmit(true, true, false, false, address(bare));
+        emit UpgraderTransferred(address(this), params.upgrader);
+        _cutBare(bare, address(new OnReDiamondInit()), abi.encodeCall(OnReDiamondInit.init, (params)));
+
+        assertEq(bareApp.pendingUpgrader(), address(0));
+        assertEq(_accessControlWord(address(bare), 3), uint256(uint160(params.upgrader)));
+        vm.expectRevert(abi.encodeWithSelector(NotPendingUpgraderError.selector, other));
+        vm.prank(other);
+        bareApp.acceptUpgraderTransfer();
+    }
+
+    function test_UpgraderRoleIsAnsweredFromTheSlotOnly() public {
+        bytes32 upgraderRole = app.UPGRADER_ROLE();
+        // An old role entry outside the slot, such as a migration can leave behind, counts for
+        // nothing: no role, no cut.
+        bytes32 otherEntry = keccak256(
+            abi.encode(other, keccak256(abi.encode(upgraderRole, LibOnReAccessControl.ACCESS_CONTROL_STORAGE_POSITION)))
+        );
+        vm.store(address(app), otherEntry, bytes32(uint256(1)));
+        assertFalse(app.hasRole(upgraderRole, other));
+        _expectCutUnauthorized(other);
+
+        // A pending nominee holds nothing until it accepts.
+        address nominee = makeAddr("nominee");
+        vm.prank(upgrader);
+        app.beginUpgraderTransfer(nominee);
+        assertFalse(app.hasRole(upgraderRole, nominee));
+        _expectCutUnauthorized(nominee);
+        assertTrue(app.hasRole(upgraderRole, upgrader));
+    }
+
+    function test_AccessControlStorageLayoutIsAppendOnly() public {
+        address replacementBoss = makeAddr("replacementBoss");
+        address replacementUpgrader = makeAddr("replacementUpgrader");
+        vm.prank(boss);
+        app.beginBossTransfer(replacementBoss);
+        vm.prank(upgrader);
+        app.beginUpgraderTransfer(replacementUpgrader);
+
+        // The role mapping is word 0; boss and pending boss keep words 1 and 2, and the upgrader
+        // and pending upgrader are appended as words 3 and 4.
+        assertEq(_accessControlWord(address(app), 1), uint256(uint160(boss)));
+        assertEq(_accessControlWord(address(app), 2), uint256(uint160(replacementBoss)));
+        assertEq(_accessControlWord(address(app), 3), uint256(uint160(upgrader)));
+        assertEq(_accessControlWord(address(app), 4), uint256(uint160(replacementUpgrader)));
+        bytes32 roleEntry = keccak256(
+            abi.encode(
+                upgrader,
+                keccak256(abi.encode(app.UPGRADER_ROLE(), LibOnReAccessControl.ACCESS_CONTROL_STORAGE_POSITION))
+            )
+        );
+        assertEq(uint256(vm.load(address(app), roleEntry)), 1);
+    }
+
+    function test_UpgraderIsSingletonAndTransfersWithTwoStepAcceptance() public {
+        bytes32 upgraderRole = app.UPGRADER_ROLE();
+        address replacement = makeAddr("replacementUpgrader");
+
+        // Only the upgrader starts or cancels a transfer; the boss has no say.
+        address[2] memory outsiders = [boss, other];
+        for (uint256 i; i < outsiders.length; ++i) {
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    IAccessControl.AccessControlUnauthorizedAccount.selector, outsiders[i], upgraderRole
+                )
+            );
+            vm.prank(outsiders[i]);
+            app.beginUpgraderTransfer(outsiders[i]);
+        }
+
+        vm.expectRevert(ZeroAddressError.selector);
+        vm.prank(upgrader);
+        app.beginUpgraderTransfer(address(0));
+        vm.expectRevert(NoChangeError.selector);
+        vm.prank(upgrader);
+        app.beginUpgraderTransfer(upgrader);
+        vm.expectRevert(NoChangeError.selector);
+        vm.prank(upgrader);
+        app.cancelUpgraderTransfer();
+        vm.expectRevert(abi.encodeWithSelector(NotPendingUpgraderError.selector, other));
+        vm.prank(other);
+        app.acceptUpgraderTransfer();
+
+        vm.expectEmit(true, true, false, false, address(app));
+        emit UpgraderTransferStarted(upgrader, other);
+        vm.prank(upgrader);
+        app.beginUpgraderTransfer(other);
+        assertEq(app.pendingUpgrader(), other);
+        // A pending upgrader holds nothing yet.
+        assertFalse(app.hasRole(upgraderRole, other));
+        assertEq(app.upgrader(), upgrader);
+        _expectCutUnauthorized(other);
+
+        vm.expectRevert(NoChangeError.selector);
+        vm.prank(upgrader);
+        app.beginUpgraderTransfer(other);
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, boss, upgraderRole)
+        );
+        vm.prank(boss);
+        app.cancelUpgraderTransfer();
+
+        vm.expectEmit(true, true, false, false, address(app));
+        emit UpgraderTransferCancelled(upgrader, other);
+        vm.expectEmit(true, true, false, false, address(app));
+        emit UpgraderTransferStarted(upgrader, replacement);
+        vm.prank(upgrader);
+        app.beginUpgraderTransfer(replacement);
+        assertEq(app.pendingUpgrader(), replacement);
+        vm.expectRevert(abi.encodeWithSelector(NotPendingUpgraderError.selector, other));
+        vm.prank(other);
+        app.acceptUpgraderTransfer();
+
+        vm.expectEmit(true, true, false, false, address(app));
+        emit UpgraderTransferCancelled(upgrader, replacement);
+        vm.prank(upgrader);
+        app.cancelUpgraderTransfer();
+        assertEq(app.pendingUpgrader(), address(0));
+        // A cancelled transfer cannot be accepted.
+        vm.expectRevert(abi.encodeWithSelector(NotPendingUpgraderError.selector, replacement));
+        vm.prank(replacement);
+        app.acceptUpgraderTransfer();
+
+        vm.prank(upgrader);
+        app.beginUpgraderTransfer(replacement);
+        vm.expectEmit(true, true, true, true, address(app));
+        emit IAccessControl.RoleRevoked(upgraderRole, upgrader, replacement);
+        vm.expectEmit(true, true, true, true, address(app));
+        emit IAccessControl.RoleGranted(upgraderRole, replacement, replacement);
+        vm.expectEmit(true, true, false, false, address(app));
+        emit UpgraderTransferred(upgrader, replacement);
+        vm.prank(replacement);
+        app.acceptUpgraderTransfer();
+
+        assertEq(app.upgrader(), replacement);
+        assertEq(app.pendingUpgrader(), address(0));
+        assertFalse(app.hasRole(upgraderRole, upgrader));
+        assertTrue(app.hasRole(upgraderRole, replacement));
+        vm.expectRevert(abi.encodeWithSelector(NotPendingUpgraderError.selector, replacement));
+        vm.prank(replacement);
+        app.acceptUpgraderTransfer();
+
+        // The previous upgrader lost every upgrader power, cut included.
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, upgrader, upgraderRole)
+        );
+        vm.prank(upgrader);
+        app.beginUpgraderTransfer(other);
+        _expectCutUnauthorized(upgrader);
+        // The boss is unaffected by the upgrader transfer.
+        assertEq(app.boss(), boss);
+        assertTrue(app.hasRole(app.DEFAULT_ADMIN_ROLE(), boss));
+    }
+
+    function test_GenericRoleApiCannotChangeTheUpgrader() public {
+        bytes32 upgraderRole = app.UPGRADER_ROLE();
+        // The boss is the role's nominal admin but can neither grant nor revoke it.
+        vm.expectRevert(UpgraderRoleManagedSeparatelyError.selector);
+        vm.prank(boss);
+        app.grantRole(upgraderRole, other);
+        vm.expectRevert(UpgraderRoleManagedSeparatelyError.selector);
+        vm.prank(boss);
+        app.grantRole(upgraderRole, boss);
+        vm.expectRevert(UpgraderRoleManagedSeparatelyError.selector);
+        vm.prank(boss);
+        app.revokeRole(upgraderRole, upgrader);
+        // The upgrader can neither renounce nor grant itself a second holder.
+        vm.expectRevert(UpgraderRoleManagedSeparatelyError.selector);
+        vm.prank(upgrader);
+        app.renounceRole(upgraderRole, upgrader);
+        vm.expectRevert(UpgraderRoleManagedSeparatelyError.selector);
+        vm.prank(upgrader);
+        app.grantRole(upgraderRole, other);
+        // Not even with a pending transfer.
+        vm.prank(upgrader);
+        app.beginUpgraderTransfer(other);
+        vm.expectRevert(UpgraderRoleManagedSeparatelyError.selector);
+        vm.prank(other);
+        app.renounceRole(upgraderRole, other);
+
+        assertEq(app.upgrader(), upgrader);
+        assertTrue(app.hasRole(upgraderRole, upgrader));
+        assertFalse(app.hasRole(upgraderRole, other));
+        assertFalse(app.hasRole(upgraderRole, boss));
+        assertEq(app.getRoleAdmin(upgraderRole), app.DEFAULT_ADMIN_ROLE());
     }
 
     function test_InitializerRejectsInvalidAddressesAndApprovers() public {
@@ -471,12 +726,12 @@ contract OnReDiamondTest is Test, OnReDiamondTestHelper {
         assertEq(stats.nav, 9);
     }
 
-    function test_UpgraderRoleChangeChangesDiamondCutAuthority() public {
+    function test_UpgraderTransferMovesDiamondCutAuthority() public {
         bytes32 upgraderRole = app.UPGRADER_ROLE();
-        vm.prank(boss);
-        app.grantRole(upgraderRole, other);
-        vm.prank(boss);
-        app.revokeRole(upgraderRole, upgrader);
+        vm.prank(upgrader);
+        app.beginUpgraderTransfer(other);
+        vm.prank(other);
+        app.acceptUpgraderTransfer();
 
         DiamondTestFacetV1 v1 = new DiamondTestFacetV1();
         vm.expectRevert(
@@ -538,8 +793,8 @@ contract OnReDiamondTest is Test, OnReDiamondTestHelper {
     }
 
     /// @dev Deploys a bare diamond the way Gemforge does — proxy constructor
-    /// installs the core facets and grants this contract the bootstrap
-    /// UPGRADER_ROLE — then runs only the initializer through the first cut.
+    /// installs the core facets and makes this contract the bootstrap
+    /// upgrader — then runs only the initializer through the first cut.
     function _initializeBareDiamond(address init, bytes memory initCalldata) private returns (address) {
         DiamondProxy bare = new DiamondProxy(address(this));
         _cutBare(bare, init, initCalldata);
@@ -554,6 +809,21 @@ contract OnReDiamondTest is Test, OnReDiamondTestHelper {
         IDiamondCut.FacetCut[] memory cut = new IDiamondCut.FacetCut[](0);
         vm.prank(upgrader);
         IDiamondCut(address(app)).diamondCut(cut, init, initCalldata);
+    }
+
+    function _expectCutUnauthorized(address account) private {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessControl.AccessControlUnauthorizedAccount.selector, account, app.UPGRADER_ROLE()
+            )
+        );
+        vm.prank(account);
+        IDiamondCut(address(app)).diamondCut(new IDiamondCut.FacetCut[](0), address(0), "");
+    }
+
+    /// @dev Reads word `index` of the Diamond's ERC-7201 access-control struct.
+    function _accessControlWord(address diamond, uint256 index) private view returns (uint256) {
+        return uint256(vm.load(diamond, bytes32(uint256(LibOnReAccessControl.ACCESS_CONTROL_STORAGE_POSITION) + index)));
     }
 
     function _singleSelector(bytes4 selector) private pure returns (bytes4[] memory selectors) {

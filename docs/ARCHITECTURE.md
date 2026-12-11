@@ -91,13 +91,44 @@ application facet and calls `OnReDiamondInit.init`. The runtime Diamond does not
 expose a reusable initializer. Every later cut should include an initializer
 when storage migration or invariant restoration is required.
 
-The proxy constructor grants `UPGRADER_ROLE` to its deployer so that first cut
-can be signed; `OnReDiamondInit.init` revokes that grant once the configured
-upgrader holds the role, unless the deployer is the configured upgrader.
+The proxy constructor makes its deployer the upgrader so that first cut can be
+signed; `OnReDiamondInit.init` replaces it with the configured upgrader (a no-op
+if the deployer is the configured upgrader) and drops any transfer the deployer
+started before it.
 
 Diamond cuts require `UPGRADER_ROLE`; there is no separate Diamond-owner
-authority. Production may assign that role to the boss or to a dedicated
-multisig.
+authority. Like a Solana program's upgrade authority, the Diamond has exactly
+one upgrader, stored in its own slot (`upgrader()`). Authority comes from that
+slot alone: `hasRole(UPGRADER_ROLE, account)` and the `diamondCut` check answer
+`account == upgrader()`, whatever the role entries say, so a pending upgrader or
+a stale entry left by a migration holds nothing:
+
+- The current upgrader starts a hand-over with `beginUpgraderTransfer(newUpgrader)`
+  and may cancel it with `cancelUpgraderTransfer()`; starting a new one replaces
+  (and cancels) a pending one. The new upgrader must call
+  `acceptUpgraderTransfer()`. Until then it is only `pendingUpgrader()` and holds
+  nothing.
+- Acceptance moves the slot and, in the same transaction, the role entries,
+  emitting `RoleRevoked`, `RoleGranted` and `UpgraderTransferred`. The entries are
+  kept in step only so the role events read correctly; they authorize nothing.
+  After a migration that left an old entry behind, `RoleGranted` can be missing
+  when that account later becomes the upgrader, so indexers should follow
+  `UpgraderTransferStarted`, `UpgraderTransferCancelled` and
+  `UpgraderTransferred` (or read `upgrader()`) for upgrade authority.
+- The boss cannot grant, revoke or override it: `grantRole`, `revokeRole` and
+  `renounceRole` reject `UPGRADER_ROLE` with `UpgraderRoleManagedSeparatelyError`.
+  There is no recovery by the boss and no way to remove the upgrader; a lost
+  upgrader key freezes the Diamond's code. Production makes the upgrade timelock
+  the upgrader, so recovery sits with that timelock's own admin.
+- When the upgrader is a timelock, its `beginUpgraderTransfer`, and an
+  `acceptUpgraderTransfer` by a timelock as new upgrader, are scheduled and
+  executed through that timelock like any other call.
+
+Diamonds deployed while `UPGRADER_ROLE` was an ordinary role are migrated by the
+cut that installs this code; see "Upgrading a Diamond to the single upgrader" in
+`DEPLOYMENT.md`. Until that migration runs the slot is zero, and only then do
+the old role entries decide who may cut, exactly as before.
+
 Application roles are:
 
 - `DEFAULT_ADMIN_ROLE`: boss authority over role administration, token
@@ -107,15 +138,20 @@ Application roles are:
 - `ADMIN_ROLE`: may only activate the kill switch. It cannot recover the
   application or perform configuration.
 - `WORKER_ROLE`: partial fulfillment and worker-authorized request cancellation.
-- `UPGRADER_ROLE`: may execute Diamond cuts. The boss may also hold this role.
+- `UPGRADER_ROLE`: may execute Diamond cuts. Exactly one account, the upgrader,
+  holds this role; it may be the same account as the boss, but the boss role
+  gives no power over it.
 
 Initialization takes boss, admin, worker, and upgrader addresses; role holders
 may overlap. The boss starts a transfer and the pending boss must accept it;
 acceptance atomically revokes the previous boss before granting the role to the
 new boss. The standard `grantRole`, `revokeRole`, and `renounceRole` functions
-cannot modify `DEFAULT_ADMIN_ROLE`. They remain available for `ADMIN_ROLE`,
-`WORKER_ROLE`, and `UPGRADER_ROLE`. Request owners retain the ability to cancel
-their own requests.
+cannot modify `DEFAULT_ADMIN_ROLE` or `UPGRADER_ROLE`. They remain available for
+`ADMIN_ROLE` and `WORKER_ROLE`. `getRoleAdmin` still reports `DEFAULT_ADMIN_ROLE`
+as the admin of every role, including the two it cannot change: for
+`UPGRADER_ROLE` that answer is nominal, since the boss can neither grant, revoke
+nor take it over. Request owners
+retain the ability to cancel their own requests.
 
 ## Read API and pricing-vector validation
 

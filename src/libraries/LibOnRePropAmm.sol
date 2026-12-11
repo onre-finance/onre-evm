@@ -57,33 +57,42 @@ library LibOnRePropAmm {
         }
     }
 
-    function _quoteSell(PropAmmState storage state, OfferConfig storage offer, uint256 rawAmountOut)
+    /// @dev Applies the curve to either direction's NAV output `rawAmountOut`, as Solana does. The
+    /// curve is asset-denominated: `assetValue` is the net asset input of a buy and the NAV asset
+    /// output of a sell. It prices against the asset balance of the vault that holds the asset for
+    /// the trade, read before settlement: a buy's destination, before its refill, or a sell's source.
+    /// Pressure and cadence are the trade direction's own: its net of the opposite direction, the
+    /// decayed previous net, and its trade count.
+    function _quote(PropAmmState storage state, OfferConfig storage offer, uint256 assetValue, uint256 rawAmountOut)
         internal
         view
         returns (uint256)
     {
-        bytes32 sourceVaultId = offer.sourceVaultId;
-        uint256 actualLiquidity = LibOnReStorage._appStorage().configurableVaultBalances[sourceVaultId][offer.tokenOut];
-        if (rawAmountOut > actualLiquidity) {
-            revert InsufficientLiquidityError(sourceVaultId, offer.tokenOut, actualLiquidity, rawAmountOut);
+        bool isBuy = offer.direction == OfferDirection.AssetToManaged;
+        (bytes32 vaultId, address assetToken, uint8 assetDecimals) = isBuy
+            ? (offer.destinationVaultId, offer.tokenIn, offer.tokenInDecimals)
+            : (offer.sourceVaultId, offer.tokenOut, offer.tokenOutDecimals);
+        uint256 actualLiquidity = LibOnReStorage._appStorage().configurableVaultBalances[vaultId][assetToken];
+        if (assetValue > actualLiquidity) {
+            revert InsufficientLiquidityError(vaultId, assetToken, actualLiquidity, assetValue);
         }
         if (actualLiquidity == 0) {
-            revert InsufficientLiquidityError(sourceVaultId, offer.tokenOut, 0, rawAmountOut);
+            revert InsufficientLiquidityError(vaultId, assetToken, 0, assetValue);
         }
 
-        uint256 hardWallReserve = _hardWallReserve(state, offer, actualLiquidity);
+        uint256 hardWallReserve = _hardWallReserve(state, vaultId, assetDecimals, actualLiquidity);
         if (hardWallReserve == 0) {
-            revert InsufficientLiquidityError(sourceVaultId, offer.tokenOut, 0, rawAmountOut);
+            revert InsufficientLiquidityError(vaultId, assetToken, 0, assetValue);
         }
 
         uint256 effectiveLiquidity =
-            _dynamicWallLiquidity(state, rawAmountOut, actualLiquidity, hardWallReserve, block.timestamp);
-        uint256 utilizationScaled = Math.mulDiv(rawAmountOut, LibOnRePropAmmMath.HARD_WALL_SCALE, effectiveLiquidity);
+            _dynamicWallLiquidity(state, isBuy, assetValue, actualLiquidity, hardWallReserve, block.timestamp);
+        uint256 utilizationScaled = Math.mulDiv(assetValue, LibOnRePropAmmMath.HARD_WALL_SCALE, effectiveLiquidity);
         uint256 baseHaircut = LibOnRePropAmmMath._redemptionHaircutScaled(
             utilizationScaled, state.config.curvePegHaircutBps, state.config.curveExponentScaled
         );
         uint256 cadenceTarget = LibOnRePropAmmMath._cadenceWaveTargetHaircutScaled(
-            utilizationScaled, _cadenceWaveYForQuote(state, block.timestamp)
+            utilizationScaled, _cadenceWaveYForQuote(state, isBuy, block.timestamp)
         );
         uint256 haircut = baseHaircut > cadenceTarget ? baseHaircut : cadenceTarget;
         uint256 liquidityFactor =
@@ -92,48 +101,54 @@ library LibOnRePropAmm {
         return Math.mulDiv(rawAmountOut, liquidityFactor, LibOnRePropAmmMath.HARD_WALL_SCALE);
     }
 
+    /// @dev Records a buy's net asset input and counts it toward buy cadence. Buys and sells net
+    /// against each other, so a buy also relieves sell pressure.
     function _recordBuy(PropAmmState storage state, uint256 buyValueStable) internal {
         _rollVolumeTracker(state, block.timestamp);
         state.currentBuyValueStable += buyValueStable;
+        ++state.currentBuyTradeCount;
     }
 
+    /// @dev Records a sell's NAV asset output and counts it toward sell cadence.
     function _recordSell(PropAmmState storage state, uint256 sellValueStable) internal {
         _rollVolumeTracker(state, block.timestamp);
         state.currentSellValueStable += sellValueStable;
         ++state.currentSellTradeCount;
     }
 
-    function _hardWallReserve(PropAmmState storage state, OfferConfig storage offer, uint256 actualLiquidity)
+    /// @dev The vault's curve target of TVL, in the asset's decimals, capped by its balance; the
+    /// whole balance when the vault sets no target.
+    function _hardWallReserve(PropAmmState storage state, bytes32 vaultId, uint8 assetDecimals, uint256 actualLiquidity)
         private
         view
         returns (uint256)
     {
-        ConfigurableVault storage vault = LibOnReStorage._appStorage().configurableVaults[offer.sourceVaultId];
+        ConfigurableVault storage vault = LibOnReStorage._appStorage().configurableVaults[vaultId];
         uint16 targetBps = OnReMath._curveTargetBps(vault.refillTargetBps, vault.hardWallTargetBps);
         if (targetBps == 0) return actualLiquidity;
 
         uint256 tvl = LibOnReMarketStats._currentTvl(state.managedToken);
         uint8 managedDecimals = LibOnReStorage._appStorage().managedTokenConfigs[state.managedToken].decimals;
         uint256 targetReserve = Math.mulDiv(
-            tvl, uint256(targetBps) * 10 ** offer.tokenOutDecimals, uint256(MAX_BASIS_POINTS) * 10 ** managedDecimals
+            tvl, uint256(targetBps) * 10 ** assetDecimals, uint256(MAX_BASIS_POINTS) * 10 ** managedDecimals
         );
         return actualLiquidity < targetReserve ? actualLiquidity : targetReserve;
     }
 
     function _dynamicWallLiquidity(
         PropAmmState storage state,
-        uint256 currentSellValueStable,
+        bool isBuy,
+        uint256 incomingValueStable,
         uint256 actualLiquidity,
         uint256 hardWallReserve,
         uint256 currentTime
     ) private view returns (uint256) {
-        uint256 effectiveSellVolume = _previewEffectiveSellVolume(state, currentSellValueStable, currentTime);
-        if (effectiveSellVolume == 0) {
+        uint256 effectiveVolume = _previewEffectiveVolume(state, isBuy, incomingValueStable, currentTime);
+        if (effectiveVolume == 0) {
             return actualLiquidity < hardWallReserve ? actualLiquidity : hardWallReserve;
         }
 
-        uint256 sensitivityComponent =
-            Math.mulDiv(state.config.wallSensitivityScaled, effectiveSellVolume, actualLiquidity);
+        uint256 sensitivityComponent = Math.mulDiv(state.config.wallSensitivityScaled, effectiveVolume, actualLiquidity);
         if (sensitivityComponent > type(uint256).max - WALL_SENSITIVITY_SCALE) return 1;
         uint256 wallPosition =
             Math.mulDiv(actualLiquidity, WALL_SENSITIVITY_SCALE, WALL_SENSITIVITY_SCALE + sensitivityComponent);
@@ -141,14 +156,15 @@ library LibOnRePropAmm {
         return wallPosition < hardWallReserve ? wallPosition : hardWallReserve;
     }
 
-    function _previewEffectiveSellVolume(
+    /// @dev The direction's pressure: the decayed previous-epoch net, plus the current net while the
+    /// stored epoch runs, plus the incoming trade at full weight.
+    function _previewEffectiveVolume(
         PropAmmState storage state,
-        uint256 currentSellValueStable,
+        bool isBuy,
+        uint256 incomingValueStable,
         uint256 currentTime
     ) private view returns (uint256) {
-        uint256 currentNet = state.currentSellValueStable > state.currentBuyValueStable
-            ? state.currentSellValueStable - state.currentBuyValueStable
-            : 0;
+        uint256 currentNet = _currentNet(state, isBuy);
         uint256 previousNet = 0;
         uint256 effectiveCurrentNet = 0;
         uint256 elapsed = 0;
@@ -166,13 +182,21 @@ library LibOnRePropAmm {
                 // Decay starts at the scheduled boundary, even if no trade rolled storage yet.
                 elapsed -= epochDuration;
             } else {
-                previousNet = state.previousNetSellValueStable;
+                previousNet = isBuy ? state.previousNetBuyValueStable : state.previousNetSellValueStable;
                 effectiveCurrentNet = currentNet;
             }
         }
 
         uint256 decayedPrevious = Math.mulDiv(previousNet, epochDuration - elapsed, epochDuration);
-        return decayedPrevious + effectiveCurrentNet + currentSellValueStable;
+        return decayedPrevious + effectiveCurrentNet + incomingValueStable;
+    }
+
+    /// @dev The stored epoch's volume in one direction net of the other, floored at zero.
+    function _currentNet(PropAmmState storage state, bool isBuy) private view returns (uint256) {
+        (uint256 sameValue, uint256 oppositeValue) = isBuy
+            ? (state.currentBuyValueStable, state.currentSellValueStable)
+            : (state.currentSellValueStable, state.currentBuyValueStable);
+        return sameValue > oppositeValue ? sameValue - oppositeValue : 0;
     }
 
     function _rollVolumeTracker(PropAmmState storage state, uint256 currentTime) private {
@@ -180,17 +204,18 @@ library LibOnRePropAmm {
         if (state.epochStart == 0 || currentTime < state.epochStart) {
             _resetCurrentEpoch(state, currentTime);
             state.previousNetSellValueStable = 0;
+            state.previousNetBuyValueStable = 0;
             return;
         }
 
         uint256 elapsed = currentTime - state.epochStart;
         if (elapsed >= epochDuration * 2) {
             state.previousNetSellValueStable = 0;
+            state.previousNetBuyValueStable = 0;
             _resetCurrentEpoch(state, currentTime - elapsed % epochDuration);
         } else if (elapsed >= epochDuration) {
-            state.previousNetSellValueStable = state.currentSellValueStable > state.currentBuyValueStable
-                ? state.currentSellValueStable - state.currentBuyValueStable
-                : 0;
+            state.previousNetSellValueStable = _currentNet(state, false);
+            state.previousNetBuyValueStable = _currentNet(state, true);
             _resetCurrentEpoch(state, currentTime - elapsed % epochDuration);
         }
     }
@@ -199,17 +224,22 @@ library LibOnRePropAmm {
         state.currentSellValueStable = 0;
         state.currentBuyValueStable = 0;
         state.currentSellTradeCount = 0;
+        state.currentBuyTradeCount = 0;
         // block.timestamp remains far below uint64 max for the lifetime of the EVM.
         // forge-lint: disable-next-line(unsafe-typecast)
         state.epochStart = uint64(epochStart);
     }
 
-    function _cadenceWaveYForQuote(PropAmmState storage state, uint256 currentTime) private view returns (uint256) {
+    function _cadenceWaveYForQuote(PropAmmState storage state, bool isBuy, uint256 currentTime)
+        private
+        view
+        returns (uint256)
+    {
         uint256 maxWaveY = state.config.cadenceWaveScaled;
         if (maxWaveY == 0 || state.epochStart == 0 || currentTime < state.epochStart) return 0;
         if (currentTime - state.epochStart >= state.config.epochDurationSeconds) return 0;
 
-        uint256 tradeCount = state.currentSellTradeCount;
+        uint256 tradeCount = isBuy ? state.currentBuyTradeCount : state.currentSellTradeCount;
         if (tradeCount == 0) return 0;
         uint256 ramp = tradeCount >= state.config.cadenceThreshold
             ? LibOnRePropAmmMath.CADENCE_WAVE_SCALE

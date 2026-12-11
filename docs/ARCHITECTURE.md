@@ -165,7 +165,9 @@ are set through the standard configurable-vault update path.
 Prop AMM is implemented as a quoter kind rather than a separate facet. Each
 instance is bound to one asset/managed-token pair, stores its own configuration and
 rolling pressure, and can be shared by both directed permissionless
-OfferConfigs for that pair.
+OfferConfigs for that pair. Its curve prices both directions, as on Solana: a buy
+against the asset balance of its destination vault, a sell against its source
+vault, each with its own pressure and cadence.
 
 ## Managed token issuance
 

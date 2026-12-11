@@ -45,6 +45,10 @@ contract OnReOfferUpgradeForkTest is Test {
 
     uint256 private constant OFFER_CONFIGS_SLOT =
         uint256(0x31164558df59313d3ca3903acf513b2eda293f9424839a72cebf9d8c78813700) + 6;
+    uint256 private constant QUOTERS_SLOT =
+        uint256(0x31164558df59313d3ca3903acf513b2eda293f9424839a72cebf9d8c78813700) + 2;
+    uint256 private constant PROP_AMM_STATES_SLOT =
+        uint256(0x31164558df59313d3ca3903acf513b2eda293f9424839a72cebf9d8c78813700) + 12;
 
     IDiamondProxy private app = IDiamondProxy(DIAMOND);
     address private trader = makeAddr("trader");
@@ -76,6 +80,9 @@ contract OnReOfferUpgradeForkTest is Test {
         bytes tradeResult;
         // The managed token's total supply after the trade: a sell's burn shows here.
         uint256 managedSupplyAfterTrade;
+        // The Prop AMM tracker of the offer's own quoter after the trade, in the fields it had before
+        // the cut: its first five slots and `assetToken`. Zero for a NAV-quoted offer.
+        bytes32[6] trackerAfterTrade;
     }
 
     function setUp() public {
@@ -100,6 +107,15 @@ contract OnReOfferUpgradeForkTest is Test {
             LegacyOfferConfigView memory legacy = _offerView(ids[i]);
             if (legacy.direction == uint8(OfferDirection.AssetToManaged)) {
                 assertEq(legacy.liquidityVaultId, bytes32(0), "live buy has a liquidity vault");
+                // A Prop AMM buy that already names a destination would be repriced on the curve by
+                // the cut, and revert while that destination is empty, so none may.
+                if (_isPropAmmQuoterInStorage(legacy.quoterId)) {
+                    assertEq(
+                        uint256(vm.load(DIAMOND, bytes32(_offerSlot(ids[i]) + 8))),
+                        0,
+                        "live Prop AMM buy has a destination vault and would be repriced on the curve by the upgrade"
+                    );
+                }
             } else {
                 assertTrue(legacy.liquidityVaultId != bytes32(0), "live sell has no liquidity vault");
             }
@@ -193,7 +209,36 @@ contract OnReOfferUpgradeForkTest is Test {
                 // Visible with -vv: the offers that need a Haircut vault set by the Safe after the cut.
                 emit log_named_bytes32("live Prop AMM sell without a Haircut vault", ids[i]);
             }
+            if (_isPropAmmBuyWithoutDestination(offer)) {
+                // Visible with -vv: the buys that stay at NAV until the Safe gives them a destination.
+                // The observations compared across the cut show their previews, trades and tracker
+                // writes are unchanged.
+                emit log_named_bytes32("live Prop AMM buy without a destination, kept at NAV", ids[i]);
+            }
+            if (app.getQuoter(offer.quoterId).kind == QuoterKind.PropAmm) {
+                // The appended buy-side fields read zero until the first trade after the cut writes them.
+                assertEq(uint256(_trackerSlot(offer.quoterId, 5)) >> 160, 0, "buy count not empty");
+                assertEq(uint256(_trackerSlot(offer.quoterId, 6)), 0, "previous net buys not empty");
+                assertEq(app.getPropAmmState(offer.quoterId).currentBuyTradeCount, 0);
+            }
         }
+    }
+
+    /// @dev A Prop AMM buy stored before buys were priced on the curve has no destination and keeps
+    /// its NAV quote: the fallback that keeps such a deployed buy unchanged across the cut.
+    function _isPropAmmBuyWithoutDestination(OfferConfig memory offer) private view returns (bool) {
+        return offer.direction == OfferDirection.AssetToManaged && offer.destinationVaultId == bytes32(0)
+            && app.getQuoter(offer.quoterId).kind == QuoterKind.PropAmm;
+    }
+
+    /// @dev Reads `quoters[quoterId].kind` from storage, so it works before and after the cut.
+    function _isPropAmmQuoterInStorage(bytes32 quoterId) private view returns (bool) {
+        bytes32 slot = keccak256(abi.encode(quoterId, QUOTERS_SLOT));
+        return uint8(uint256(vm.load(DIAMOND, slot))) == uint8(QuoterKind.PropAmm);
+    }
+
+    function _trackerSlot(bytes32 quoterId, uint256 offset) private view returns (bytes32) {
+        return vm.load(DIAMOND, bytes32(uint256(keccak256(abi.encode(quoterId, PROP_AMM_STATES_SLOT))) + offset));
     }
 
     function _isPropAmmSellWithoutDestination(OfferConfig memory offer) private view returns (bool) {
@@ -473,6 +518,13 @@ contract OnReOfferUpgradeForkTest is Test {
             (observation.tradeSucceeded, observation.tradeResult) =
                 DIAMOND.call(abi.encodeCall(IDiamondProxy.takeOffer, (params)));
             observation.managedSupplyAfterTrade = IERC20(ONYC).totalSupply();
+            if (_isPropAmmQuoterInStorage(offer.quoterId)) {
+                for (uint256 slot; slot < 6; ++slot) {
+                    observation.trackerAfterTrade[slot] = _trackerSlot(offer.quoterId, slot);
+                }
+                // The buy count appended after `assetToken` shares its slot.
+                observation.trackerAfterTrade[5] &= bytes32(uint256(type(uint160).max));
+            }
             vm.revertToState(snapshot);
         }
     }
@@ -544,6 +596,13 @@ contract OnReOfferUpgradeForkTest is Test {
                 expected[i].managedSupplyAfterTrade,
                 string.concat("managed supply after takeOffer changed ", stage)
             );
+            for (uint256 slot; slot < 6; ++slot) {
+                assertEq(
+                    actual[i].trackerAfterTrade[slot],
+                    expected[i].trackerAfterTrade[slot],
+                    string.concat("Prop AMM tracker after takeOffer changed ", stage)
+                );
+            }
             for (uint256 slot; slot < 5; ++slot) {
                 assertEq(
                     actual[i].referenceSlots[slot],

@@ -197,11 +197,22 @@ a log and no transaction; any other failure stops it with the Diamond's error.
 
 The `OfferConfigCreated` and `OfferExecuted` events rename their `flow` field to
 `access` and carry the offer's access in it (`0` Permissioned, `1` Permissionless,
-`2` Whitelisted). Its position, its `uint8` encoding, its indexing, and the event
-topics are unchanged, so raw log decoding is unaffected; code that reads the field
-by name from the ABI, such as the generated Java event classes, must use `access`.
-In the legacy `flow` field `2` meant a worker offer; read execution from
-`getOfferConfig` or `OfferConfigModeSet` instead.
+`2` Whitelisted). Its position, its `uint8` encoding and its indexing are
+unchanged. Code that reads the field by name from the ABI, such as the generated
+Java event classes, must use `access`. In the legacy `flow` field `2` meant a
+worker offer; read execution from `getOfferConfig` or `OfferConfigModeSet` instead.
+The `OfferExecuted` topic is unchanged, so its raw log decoding is unaffected.
+
+The two admin events `OfferConfigCreated` and `OfferConfigReferencesUpdated` gain
+`bytes32 destinationVaultId` as a new last field, not indexed, after
+`sourceVaultId` (the field that held `liquidityVaultId`). Their topics change, so
+an indexer of either event needs the new ABI and must match both the old topic for
+logs before the cut and the new one after it:
+
+| Event | Topic before the cut | Topic after the cut |
+| --- | --- | --- |
+| `OfferConfigCreated` | `0x31e9ba6df02f513baaffb3144815580e6377084abf68add3cae67b75571a5c5c` | `0x02866bf68830a290d2a5d4a2eeda09f62e858da2aa7051f0eab1597641753657` |
+| `OfferConfigReferencesUpdated` | `0x4a9e16bbcd2e8a7e1e6a62fad7e4fdabffb077c90c6c230bf690be5b622f8380` | `0x55e1fca3f448e88b783db23f44b65fa9b976351066dfbfbd1c2c0aabd79ad93c` |
 
 The cut also adds `addToWhitelist`, `removeFromWhitelist`, and `isWhitelisted`.
 The whitelist is a new mapping appended at the end of the application storage, so

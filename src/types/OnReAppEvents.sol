@@ -62,8 +62,8 @@ event FeeConfigEnabledSet(bytes32 indexed feeConfigId, bool enabled);
 /// @dev Emitted once per fee config, when it is bound to an input-token decimals value.
 event FeeConfigTokenDecimalsSet(bytes32 indexed feeConfigId, uint8 tokenDecimals);
 
-/// @dev `access` sits in the position that held the legacy `flow`. The topic is unchanged: both
-/// encode as `uint8`.
+/// @dev `access` sits in the position that held the legacy `flow`; both encode as `uint8`. The
+/// custody split added `destinationVaultId`, which changed the topic.
 event OfferConfigCreated(
     bytes32 indexed offerConfigId,
     address indexed tokenIn,
@@ -73,23 +73,25 @@ event OfferConfigCreated(
     bytes32 quoterId,
     bytes32 feeConfigId,
     bytes32 proceedsVaultId,
-    bytes32 sourceVaultId
+    bytes32 sourceVaultId,
+    bytes32 destinationVaultId
 );
 /// @dev Emitted next to `OfferConfigCreated`, which does not carry the instance ID or execution.
 event OfferConfigModeSet(
     bytes32 indexed offerConfigId, uint64 instanceId, OfferAccess access, OfferExecution execution
 );
 event OfferConfigReferencesUpdated(
-    bytes32 indexed offerConfigId, bytes32 quoterId, bytes32 feeConfigId, bytes32 proceedsVaultId, bytes32 sourceVaultId
+    bytes32 indexed offerConfigId,
+    bytes32 quoterId,
+    bytes32 feeConfigId,
+    bytes32 proceedsVaultId,
+    bytes32 sourceVaultId,
+    bytes32 destinationVaultId
 );
 event OfferConfigEnabledSet(bytes32 indexed offerConfigId, bool enabled);
 event OfferPressureQuoterSet(bytes32 indexed offerConfigId, bytes32 previousPressureQuoterId, bytes32 pressureQuoterId);
 /// @dev Zero means the managed token's canonical USD Pricer.
 event OfferPricerSet(bytes32 indexed offerConfigId, bytes32 previousPricerId, bytes32 pricerId);
-/// @dev Zero means no destination: a sell burns its net managed input.
-event OfferDestinationVaultSet(
-    bytes32 indexed offerConfigId, bytes32 previousDestinationVaultId, bytes32 destinationVaultId
-);
 /// @dev `account` can now take the Whitelisted offer.
 event OfferWhitelistEntryAdded(bytes32 indexed offerConfigId, address indexed account);
 /// @dev `account` can no longer take the Whitelisted offer.

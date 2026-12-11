@@ -26,8 +26,13 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
     uint256 private constant OFFER_CONFIGS_MEMBER_INDEX = 6;
 
     bytes32 private constant OFFER_EXECUTED_TOPIC = 0xe97aa63f080aafac8f3fec798a034ae24510afd7ee9d260de1ba87a74b488a63;
+    /// @dev The custody split appended `destinationVaultId` to both admin events, so their topics
+    /// changed: `OfferConfigCreated` from 0x31e9ba6d...5c5c, `OfferConfigReferencesUpdated` from
+    /// 0x4a9e16bb...8380.
     bytes32 private constant OFFER_CONFIG_CREATED_TOPIC =
-        0x31e9ba6df02f513baaffb3144815580e6377084abf68add3cae67b75571a5c5c;
+        0x02866bf68830a290d2a5d4a2eeda09f62e858da2aa7051f0eab1597641753657;
+    bytes32 private constant OFFER_CONFIG_REFERENCES_UPDATED_TOPIC =
+        0x55e1fca3f448e88b783db23f44b65fa9b976351066dfbfbd1c2c0aabd79ad93c;
 
     function test_LiveMainnetOfferIdsAreStable() public pure {
         assertEq(_legacyOfferId(USDC, ONYC, OfferFlow.Permissionless), USDC_TO_ONYC_OFFER_ID);
@@ -154,12 +159,20 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
     }
 
     function test_OfferEventTopicsAreStable() public pure {
-        // Carrying `OfferAccess` instead of the legacy `OfferFlow` keeps the `uint8` signature.
+        // Carrying `OfferAccess` instead of the legacy `OfferFlow` keeps `uint8`; the destination
+        // vault is the new last field.
         assertEq(
-            keccak256("OfferConfigCreated(bytes32,address,address,uint8,uint8,bytes32,bytes32,bytes32,bytes32)"),
+            keccak256(
+                "OfferConfigCreated(bytes32,address,address,uint8,uint8,bytes32,bytes32,bytes32,bytes32,bytes32)"
+            ),
             OFFER_CONFIG_CREATED_TOPIC
         );
         assertEq(OfferConfigCreated.selector, OFFER_CONFIG_CREATED_TOPIC);
+        assertEq(
+            keccak256("OfferConfigReferencesUpdated(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32)"),
+            OFFER_CONFIG_REFERENCES_UPDATED_TOPIC
+        );
+        assertEq(OfferConfigReferencesUpdated.selector, OFFER_CONFIG_REFERENCES_UPDATED_TOPIC);
         assertEq(
             keccak256("OfferExecuted(bytes32,address,uint8,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"),
             OFFER_EXECUTED_TOPIC

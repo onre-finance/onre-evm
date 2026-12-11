@@ -28,7 +28,6 @@ import {
     OfferConfigEnabledSet,
     OfferConfigModeSet,
     OfferConfigReferencesUpdated,
-    OfferDestinationVaultSet,
     OfferPressureQuoterSet,
     OfferPricerSet,
     OfferWhitelistEntryAdded,
@@ -110,19 +109,16 @@ library LibOnReOfferConfig {
             params.quoterId,
             params.feeConfigId,
             params.proceedsVaultId,
-            params.sourceVaultId
+            params.sourceVaultId,
+            params.destinationVaultId
         );
         emit OfferConfigModeSet(offerConfigId, params.instanceId, params.access, params.execution);
         if (params.pricerId != bytes32(0)) emit OfferPricerSet(offerConfigId, bytes32(0), params.pricerId);
-        if (params.destinationVaultId != bytes32(0)) {
-            emit OfferDestinationVaultSet(offerConfigId, bytes32(0), params.destinationVaultId);
-        }
     }
 
     /// @notice Replaces the offer's components, both custody vaults included, with the creation rules.
-    /// @dev Every successful call emits `OfferConfigReferencesUpdated`, which predates the destination
-    /// and so does not carry it; `OfferDestinationVaultSet` follows when the destination changes.
-    /// Vault balances stay with their vault when the offer moves to another one.
+    /// @dev Reverts with `NoChangeError` only when none of the five references changes. Vault balances
+    /// stay with their vault when the offer moves to another one.
     function _updateOfferConfigReferences(
         bytes32 offerConfigId,
         bytes32 quoterId,
@@ -133,20 +129,18 @@ library LibOnReOfferConfig {
     ) internal {
         LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
         OfferConfig storage offer = LibOnReValidation._requireOfferConfig(offerConfigId);
-        bytes32 previousDestinationVaultId = offer.destinationVaultId;
         if (
             offer.quoterId == quoterId && offer.feeConfigId == feeConfigId && offer.proceedsVaultId == proceedsVaultId
-                && offer.sourceVaultId == sourceVaultId && previousDestinationVaultId == destinationVaultId
+                && offer.sourceVaultId == sourceVaultId && offer.destinationVaultId == destinationVaultId
         ) {
             revert NoChangeError();
         }
         _setOfferReferences(
             offerConfigId, offer, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId
         );
-        emit OfferConfigReferencesUpdated(offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId);
-        if (previousDestinationVaultId != destinationVaultId) {
-            emit OfferDestinationVaultSet(offerConfigId, previousDestinationVaultId, destinationVaultId);
-        }
+        emit OfferConfigReferencesUpdated(
+            offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId
+        );
     }
 
     /// @notice Chooses the Prop AMM quoter whose pair tracker records this offer's executed volume.

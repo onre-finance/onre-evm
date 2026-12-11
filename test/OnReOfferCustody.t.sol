@@ -206,12 +206,11 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
             navPermissionlessQuoterId,
             feeConfigId,
             proceedsVaultId,
-            custodyVault
+            custodyVault,
+            liquidityVaultId
         );
         vm.expectEmit(address(app));
         emit OfferConfigModeSet(offerId, 31, OfferAccess.Permissionless, OfferExecution.Instant);
-        vm.expectEmit(address(app));
-        emit OfferDestinationVaultSet(offerId, bytes32(0), liquidityVaultId);
         app.makeOfferConfig(params);
 
         OfferConfig memory offer = app.getOfferConfig(offerId);
@@ -242,13 +241,11 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
             buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault, bytes32(0)
         );
 
-        // A destination-only change is a change, and announces the references and the destination.
+        // A destination-only change is a change; the event carries both vaults.
         vm.expectEmit(address(app));
         emit OfferConfigReferencesUpdated(
-            buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault
+            buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault, liquidityVaultId
         );
-        vm.expectEmit(address(app));
-        emit OfferDestinationVaultSet(buyFromSourceId, bytes32(0), liquidityVaultId);
         app.updateOfferConfigReferences(
             buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault, liquidityVaultId
         );
@@ -261,7 +258,7 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
             buyFromSourceId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, custodyVault, liquidityVaultId
         );
 
-        // A change that keeps the destination emits no destination event.
+        // Every successful update emits exactly one event.
         vm.recordLogs();
         app.updateOfferConfigReferences(
             buyFromSourceId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId
@@ -269,6 +266,7 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         assertEq(logs.length, 1);
         assertEq(logs[0].topics[0], OfferConfigReferencesUpdated.selector);
+        assertEq(logs[0].data, abi.encode(navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId));
         offer = app.getOfferConfig(buyFromSourceId);
         assertEq(offer.quoterId, navQuoterId);
         assertEq(offer.sourceVaultId, bytes32(0));
@@ -276,9 +274,9 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
 
         // Clearing the destination.
         vm.expectEmit(address(app));
-        emit OfferConfigReferencesUpdated(buyFromSourceId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0));
-        vm.expectEmit(address(app));
-        emit OfferDestinationVaultSet(buyFromSourceId, liquidityVaultId, bytes32(0));
+        emit OfferConfigReferencesUpdated(
+            buyFromSourceId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), bytes32(0)
+        );
         app.updateOfferConfigReferences(
             buyFromSourceId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), bytes32(0)
         );
@@ -445,57 +443,14 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
         assertEq(managedToken.balanceOf(user), 100e9);
     }
 
-    /// @dev A fill that only moves managed tokens settles BUFFER as a mint or burn would have: the
-    /// same accrual over the same time, with the baseline still equal to the supply.
-    function test_InventoryBuyAccruesBufferLikeAMintingBuy() public {
-        _stockManaged(custodyVault, 500e9);
-        _activateBuffer();
-        vm.warp(block.timestamp + 30 days);
-
-        uint256 snapshot = vm.snapshotState();
-        uint256 supplyBefore = managedToken.totalSupply();
-        _buy(permissionlessOfferId, 100e6);
-        uint256 mintingAccrual = _bufferMinted();
-        assertEq(managedToken.totalSupply(), supplyBefore + mintingAccrual + 100e9);
-        vm.revertToState(snapshot);
-
-        _buy(buyFromSourceId, 100e6);
-        uint256 inventoryAccrual = _bufferMinted();
-        assertGt(inventoryAccrual, 0);
-        assertEq(inventoryAccrual, mintingAccrual);
-        assertEq(managedToken.totalSupply(), supplyBefore + inventoryAccrual);
-        _assertBufferBaseline();
-    }
-
-    function test_RetainedInputSellAccruesBufferLikeABurningSell() public {
-        bytes32 burningSellId = _custodyOffer(
-            address(managedToken), address(usd), 22, OfferExecution.Instant, liquidityVaultId, bytes32(0)
-        );
-        _depositLiquidity(1_000e6);
-        managedToken.mint(user, 100e9);
-        _activateBuffer();
-        vm.warp(block.timestamp + 30 days);
-
-        uint256 snapshot = vm.snapshotState();
-        uint256 supplyBefore = managedToken.totalSupply();
-        _sell(burningSellId, 100e9);
-        uint256 burningAccrual = _bufferMinted();
-        assertEq(managedToken.totalSupply(), supplyBefore + burningAccrual - 100e9);
-        vm.revertToState(snapshot);
-
-        _sell(sellToDestinationId, 100e9);
-        uint256 retainedAccrual = _bufferMinted();
-        assertGt(retainedAccrual, 0);
-        assertEq(retainedAccrual, burningAccrual);
-        assertEq(managedToken.totalSupply(), supplyBefore + retainedAccrual);
-        assertEq(app.configurableVaultBalance(custodyVault, address(managedToken)), 100e9);
-        _assertBufferBaseline();
-    }
-
-    function test_TransferOnlyFillsAccrueNothingWithoutABuffer() public {
+    /// @dev BUFFER accrues only when the supply changes: fills that only move managed tokens defer
+    /// it to the next mint, burn or `settleBuffer`, unlike Solana, which accrues on every trade.
+    function test_TransferOnlyFillsDoNotAccrueBuffer() public {
         _stockManaged(custodyVault, 500e9);
         _depositLiquidity(1_000e6);
         managedToken.mint(user, 100e9);
+        _activateBuffer();
+        BufferState memory baseline = app.getBufferState(address(managedToken));
         vm.warp(block.timestamp + 30 days);
         uint256 supplyBefore = managedToken.totalSupply();
 
@@ -507,6 +462,17 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
             assertTrue(logs[i].topics[0] != BufferAccrued.selector);
         }
         assertEq(managedToken.totalSupply(), supplyBefore);
+        BufferState memory state = app.getBufferState(address(managedToken));
+        assertEq(state.previousSupply, baseline.previousSupply);
+        assertEq(state.lastAccrualTimestamp, baseline.lastAccrualTimestamp);
+        assertEq(_bufferMinted(), 0);
+
+        // The next mint accrues over the whole elapsed time; the baseline still matches the supply.
+        assertEq(_buy(permissionlessOfferId, 100e6), 100e9);
+        assertGt(_bufferMinted(), 0);
+        state = app.getBufferState(address(managedToken));
+        assertEq(state.lastAccrualTimestamp, block.timestamp);
+        assertEq(state.previousSupply, managedToken.totalSupply());
     }
 
     /// @dev The order of `OnReBufferTest`: the baseline is seeded when the gross APR is set.
@@ -521,12 +487,6 @@ contract OnReOfferCustodyTest is OnReAppTestBase {
         return app.configurableVaultBalance(state.reserveVaultId, address(managedToken))
             + app.configurableVaultBalance(state.managementFeeVaultId, address(managedToken))
             + app.configurableVaultBalance(state.performanceFeeVaultId, address(managedToken));
-    }
-
-    function _assertBufferBaseline() private view {
-        BufferState memory state = app.getBufferState(address(managedToken));
-        assertEq(state.previousSupply, managedToken.totalSupply());
-        assertEq(state.lastAccrualTimestamp, block.timestamp);
     }
 
     function _custodyOffer(

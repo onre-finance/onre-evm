@@ -213,12 +213,11 @@ are kept per token. Both are set at creation through `MakeOfferConfigParams`, an
 afterwards by the boss with
 `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId)`,
 which replaces all five references under the creation rules, zero clearing a
-vault. It reverts with `NoChangeError` only when none of the five changes. Every
-successful update emits `OfferConfigReferencesUpdated`, whose last field is the
-source, as before custody was split; when the destination changes,
-`OfferDestinationVaultSet(offerConfigId, previous, new)` follows it. Creation
-emits `OfferDestinationVaultSet` too when the destination is nonzero.
-`getOfferConfig` returns the destination as its seventeenth word.
+vault. It reverts with `NoChangeError` only when none of the five changes.
+`OfferConfigCreated` and `OfferConfigReferencesUpdated` carry both vaults, with
+`sourceVaultId` followed by `destinationVaultId` as their last two fields, and each
+successful update emits `OfferConfigReferencesUpdated` once. `getOfferConfig`
+returns the destination as its seventeenth word.
 
 `sourceVaultId` occupies the slot of the former single `liquidityVaultId` and
 `destinationVaultId` is appended, so deployed offers keep their behaviour without
@@ -235,11 +234,12 @@ buy without a destination. `previewExecution` of such a buy reverts with
 `InsufficientLiquidityError` when the source cannot pay the quote; the debit
 checks again at settlement.
 
-A fill that only moves managed tokens (a buy paid from inventory, a sell kept in
-its destination) settles BUFFER at the point the mint or burn would have, as
-Solana accrues on every trade. It accrues the same amount as a minting or burning
-fill over the same time, and does nothing while the Diamond is not the token's
-Buffer controller.
+BUFFER accrues only when the supply changes. A buy paid from its source vault and
+a sell kept in its destination vault move managed tokens without minting or
+burning them, so they do not accrue the BUFFER and leave its baseline as it is.
+The BUFFER accrues at the next mint, burn or `settleBuffer`, over the whole time
+elapsed since the last accrual, so no accrual is lost, only deferred. This is a
+deliberate difference from Solana, which accrues on every trade.
 
 Managed tokens held in a source or destination vault sit in the Diamond and count
 as circulating supply and TVL under the default policy: the Diamond cannot be an
@@ -359,7 +359,9 @@ return layout is different; `DEPLOYMENT.md` describes the switch.
 
 `OfferConfigCreated` and `OfferExecuted` carry the offer's `OfferAccess` as
 `access` (indexed in `OfferExecuted`), in the position that held the legacy
-`flow` and with the same `uint8` encoding, so their topics are unchanged:
+`flow` and with the same `uint8` encoding, which leaves the `OfferExecuted` topic
+unchanged. `OfferConfigCreated` changed its topic for another reason: the custody
+split appended `destinationVaultId` (see `DEPLOYMENT.md`):
 
 | Stored modes | Emitted `access` |
 | --- | --- |

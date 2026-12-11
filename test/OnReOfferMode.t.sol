@@ -29,6 +29,7 @@ contract OnReOfferModeTest is OnReAppTestBase {
             navPermissionlessQuoterId,
             feeConfigId,
             proceedsVaultId,
+            bytes32(0),
             bytes32(0)
         );
         vm.expectEmit(address(app));

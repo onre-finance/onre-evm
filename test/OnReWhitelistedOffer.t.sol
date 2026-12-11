@@ -52,12 +52,11 @@ contract OnReWhitelistedOfferTest is OnReAppTestBase {
             navQuoterId,
             feeConfigId,
             proceedsVaultId,
-            bytes32(0)
+            bytes32(0),
+            liquidityVaultId
         );
         vm.expectEmit(address(app));
         emit OfferConfigModeSet(offerId, 11, OfferAccess.Whitelisted, OfferExecution.Instant);
-        vm.expectEmit(address(app));
-        emit OfferDestinationVaultSet(offerId, bytes32(0), liquidityVaultId);
         assertEq(_makeWhitelisted(address(usd), address(managedToken), 11), offerId);
 
         OfferConfig memory offer = app.getOfferConfig(offerId);

@@ -42,10 +42,15 @@ configuration references; contract IDs are still derived by `OnReIds`.
   config unbound. See "Binding a fee config to input-token decimals"
   in `OFFER_ARCHITECTURE.md`.
 - Offers specify `direction` (`assetToManaged` or `managedToAsset`), an `instanceId`
-  that identifies the offer within its directed pair, `access` (`permissioned` or
-  `permissionless`), and `execution` (`instant` or `worker`). The older `flow` key
-  (`permissionless`, `permissioned`, or `worker`) is still accepted on its own and
-  means the offer created before instance IDs: instance 0, 1, or 2 respectively,
+  that identifies the offer within its directed pair, `access` (`permissioned`,
+  `permissionless`, or `whitelisted`), and `execution` (`instant` or `worker`; a
+  whitelisted offer must be `instant`). A whitelisted offer may add `whitelist`, an
+  array of addresses: setup adds each one missing from the offer's on-chain
+  whitelist with `addToWhitelist`, right after creating the offer when it is new. It
+  never removes an entry; an address dropped from the array stays listed until the
+  boss calls `removeFromWhitelist`. Other access modes reject the key. The older `flow` key
+  is still accepted on its own and means the offer created before instance IDs:
+  `permissioned` is instance 0, `permissionless` instance 1, and `worker` instance 2,
   with `worker` being permissionless. `liquidityVault: "none"` encodes
   a zero liquidity-vault reference. Sells require a named liquidity-kind vault.
   Each offer requires an explicit `enabled` boolean; setup reconciles that state on-chain.
@@ -109,24 +114,91 @@ It does not rewrite shared pricing/fee policies. A matching completed setup emit
 no new calls. The legacy buy, permissioned-buy, and Prop AMM sell script names
 select matching access/execution/direction/quoter definitions from this same configuration.
 The allowance script approves the Diamond for both tokens of each configured
-instant permissionless offer, skipping maximum allowances and permissioned or worker offers.
+instant permissionless offer, skipping maximum allowances and permissioned, whitelisted
+or worker offers.
 
 ### Upgrading a deployment created before instance IDs
 
 Offers created by the pair-and-flow model keep their IDs and need one migration
-call after the facet cut:
+call, `migrateOfferConfigs`, which must run **in the same Safe batch as the cut**,
+directly after it:
 
-1. Apply the cut. It replaces the application facets, adds `getOfferConfigV2`,
-   `migrateOfferConfigs`, and `createFulfillmentRequestWithApproval`, and removes
-   the old `makeOfferConfig` selector, whose parameter struct changed.
-2. Run `script/MigrateOfferConfigs.s.sol` with the environment's config and execute
-   the emitted `migrateOfferConfigs` call from the Safe. It stores each offer's
-   instance ID and turns a legacy Worker offer into permissionless + worker.
+1. Run `pnpm exec gemforge deploy <target>`. It deploys the new facets and, because
+   the mainnet targets set `manualCut`, prints the `diamondCut` calldata instead of
+   sending it. The cut replaces the application facets (including `getOfferConfig`,
+   whose return layout changes; see below), adds `migrateOfferConfigs`, `createFulfillmentRequestWithApproval`, and the whitelist
+   functions, and removes the old `makeOfferConfig` selector, whose parameter struct
+   changed.
+2. Before the cut executes, run `script/MigrateOfferConfigs.s.sol` with the
+   environment's config. It detects through the loupe that the Diamond has no
+   `migrateOfferConfigs` yet, so it prints that call's calldata without simulating it
+   or checking the result, and logs that it was not simulated. It includes every
+   offer in the config that exists on chain and logs the others as not yet created;
+   it stops if none exists. An offer that exists on chain but is missing from the
+   config file is not migrated: add it to the config first.
+3. Build one Safe MultiSend batch: the `diamondCut` call, then the
+   `migrateOfferConfigs` call, both to the Diamond. `diamondCut` requires
+   `UPGRADER_ROLE` and `migrateOfferConfigs` requires `DEFAULT_ADMIN_ROLE` (the
+   boss), so a single Safe sending both must hold both roles. If the roles are held
+   by different Safes, the two calls cannot be one batch; then execute the cut and
+   the migration back to back and accept that a legacy Worker offer is untradeable
+   in between (see below).
+4. After the batch, run the script again: it now simulates the call, verifies every
+   included offer's stored instance ID, and prepares a call that migrates nothing,
+   which confirms the migration is complete.
 
-Permissioned and permissionless offers keep working between the two steps. A
-legacy Worker offer cannot be read until migrated, so if one exists, put the cut
-and the migration in the same Safe batch. The migration skips offers that are
-already current and can be repeated.
+The migration stores each offer's instance ID and turns a legacy Worker offer into
+permissionless + worker. It skips offers that are already current, including every
+offer created as Whitelisted, and can be repeated. Permissioned and permissionless
+offers keep working between the cut and the migration; a legacy Worker offer does
+not. `SetupOffers` refuses to touch an existing offer whose stored instance ID does
+not reproduce its ID, with `Existing offer is not migrated; run migrateOfferConfigs
+first`, so run setup only after the migration.
+
+The access byte of a legacy offer holds its old flow, and value 2 now means
+`Whitelisted`. A legacy Worker offer that is not migrated therefore reads as a
+Whitelisted offer with Instant execution and an empty whitelist. It no longer
+fails loudly when read, as it did before Whitelisted existed: it reads cleanly
+and every trade is refused, `takeOffer` and `previewExecution` with
+`NotWhitelistedError`, worker request creation and fills with
+`InvalidFlowQuoterError`. Cancelling its open requests still works. `addToWhitelist`
+refuses it with `OfferConfigMigrationRequiredError`, so it cannot be opened by
+mistake as a whitelisted instant offer; after the migration it is permissionless +
+worker again and its open requests can be filled.
+
+`getOfferConfig(bytes32)` keeps its selector, `0x87982501`, but returns a
+different layout after the cut: the stored `OfferConfig`, sixteen static words,
+instead of the twelve-word view. `instanceId` and `execution` now follow
+`direction`, so every later field moves, and `pressureQuoterId` and `pricerId`
+are appended. A client still on the old ABI either fails to decode the result
+after the cut or gets wrong values, depending on how strict its decoder is (for
+example, the old layout expects the booleans `enabled` and `exists` in words where
+the new layout carries other fields), so it must not be relied on either way. A
+client that decodes with the new ABI fails against a Diamond that is not cut yet. The frontend, the backend, and the Java
+bindings must therefore move to the new ABI together with the upgrade.
+
+The scripts of this version that decode `getOfferConfig` need the cut Diamond and
+revert against an older one: `DepositLiquidityVault`, and every script built on
+`OfferSetup` once one of its offers exists (`SetupOffers`, `AssetToManagedOffer`,
+`AssetToManagedPermissionedOffer`, and `PropAmmManagedToAssetOfferMainnet`).
+`MigrateOfferConfigs` only checks before the cut that the call succeeds or reverts
+with `OfferConfigNotFoundError`, without decoding it, so it works on both; it reads
+the new layout only after the cut, to verify. `DisableOffer` never reads the offer:
+it simulates `setOfferConfigEnabled(offerId, false)`, which is unchanged by the
+cut, so it works on either version. An offer that is already disabled ends it with
+a log and no transaction; any other failure stops it with the Diamond's error.
+
+The `OfferConfigCreated` and `OfferExecuted` events rename their `flow` field to
+`access` and carry the offer's access in it (`0` Permissioned, `1` Permissionless,
+`2` Whitelisted). Its position, its `uint8` encoding, its indexing, and the event
+topics are unchanged, so raw log decoding is unaffected; code that reads the field
+by name from the ABI, such as the generated Java event classes, must use `access`.
+In the legacy `flow` field `2` meant a worker offer; read execution from
+`getOfferConfig` or `OfferConfigModeSet` instead.
+
+The cut also adds `addToWhitelist`, `removeFromWhitelist`, and `isWhitelisted`.
+The whitelist is a new mapping appended at the end of the application storage, so
+no existing state moves and no initializer is needed.
 
 `test/fork/OnReOfferUpgradeFork.t.sol` rehearses both steps against the live
 mainnet Diamond when `ETH_MAINNET_RPC_URL` is set, and checks that the live offers

@@ -7,7 +7,6 @@ import {
     FeeConfig,
     FulfillmentRequest,
     OfferConfig,
-    OfferConfigView,
     ManagedTokenConfig,
     Pricer,
     PricingVector,
@@ -41,13 +40,14 @@ contract OnReViewFacet is IAppConfig {
         return LibOnReView._getFeeConfig(feeConfigId);
     }
 
-    function getOfferConfig(bytes32 offerConfigId) external view returns (OfferConfigView memory) {
+    /// @notice The stored offer, every field included.
+    function getOfferConfig(bytes32 offerConfigId) external view returns (OfferConfig memory) {
         return LibOnReView._getOfferConfig(offerConfigId);
     }
 
-    /// @notice Full stored offer, including fields added after `getOfferConfig` was frozen.
-    function getOfferConfigV2(bytes32 offerConfigId) external view returns (OfferConfig memory) {
-        return LibOnReView._getOfferConfigV2(offerConfigId);
+    /// @notice Whether `account` may take the Whitelisted offer `offerConfigId`.
+    function isWhitelisted(bytes32 offerConfigId, address account) external view returns (bool) {
+        return LibOnReView._isWhitelisted(offerConfigId, account);
     }
 
     function getFulfillmentRequest(bytes32 fulfillmentRequestId) external view returns (FulfillmentRequest memory) {

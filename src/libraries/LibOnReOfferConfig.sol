@@ -13,9 +13,14 @@ import {
     LiquidityVaultRequiredError,
     NoChangeError,
     OfferConfigAlreadyExistsError,
+    OfferConfigMigrationRequiredError,
     OfferConfigNotFoundError,
     OfferConfigNotMigratableError,
+    OfferNotWhitelistedError,
     PricerDisabledError,
+    UnsupportedOfferExecutionError,
+    WhitelistEntryAlreadyExistsError,
+    WhitelistEntryNotFoundError,
     ZeroAddressError
 } from "../types/OnReAppErrors.sol";
 import {
@@ -24,7 +29,9 @@ import {
     OfferConfigModeSet,
     OfferConfigReferencesUpdated,
     OfferPressureQuoterSet,
-    OfferPricerSet
+    OfferPricerSet,
+    OfferWhitelistEntryAdded,
+    OfferWhitelistEntryRemoved
 } from "../types/OnReAppEvents.sol";
 import {
     ConfigurableVaultKind,
@@ -64,6 +71,11 @@ library LibOnReOfferConfig {
         }
 
         offerConfigId = OnReIds._offerConfigId(params.tokenIn, params.tokenOut, params.instanceId);
+        // Worker requests carry no whitelist check, so a whitelisted Worker offer could never be used.
+        // Access and execution are immutable after creation.
+        if (params.access == OfferAccess.Whitelisted && params.execution == OfferExecution.Worker) {
+            revert UnsupportedOfferExecutionError(offerConfigId);
+        }
         OfferConfig storage offer = LibOnReStorage._appStorage().offerConfigs[offerConfigId];
         if (offer.exists) revert OfferConfigAlreadyExistsError(offerConfigId);
 
@@ -86,7 +98,7 @@ library LibOnReOfferConfig {
             offerConfigId,
             params.tokenIn,
             params.tokenOut,
-            LibOnReValidation._legacyFlow(offer),
+            params.access,
             direction,
             params.quoterId,
             params.feeConfigId,
@@ -142,6 +154,35 @@ library LibOnReOfferConfig {
         emit OfferPricerSet(offerConfigId, previousPricerId, pricerId);
     }
 
+    /// @notice Lets `account` take a Whitelisted offer: `takeOffer` checks the caller against the
+    /// offer's whitelist. Entries belong to one offer and are never shared with another.
+    /// @dev Mirrors Solana's `add_to_whitelist`, which fails for an entry that already exists. An
+    /// offer still in its pre-instance-ID form is refused: a legacy Worker offer's access byte
+    /// reads as Whitelisted until `migrateOfferConfigs` rewrites it.
+    function _addToWhitelist(bytes32 offerConfigId, address account) internal {
+        LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
+        if (account == address(0)) revert ZeroAddressError();
+        OfferConfig storage offer = _requireWhitelistedOffer(offerConfigId);
+        if (OnReIds._offerConfigId(offer.tokenIn, offer.tokenOut, offer.instanceId) != offerConfigId) {
+            revert OfferConfigMigrationRequiredError(offerConfigId);
+        }
+        mapping(address => bool) storage whitelist = LibOnReStorage._appStorage().offerWhitelists[offerConfigId];
+        if (whitelist[account]) revert WhitelistEntryAlreadyExistsError(offerConfigId, account);
+        whitelist[account] = true;
+        emit OfferWhitelistEntryAdded(offerConfigId, account);
+    }
+
+    /// @notice Stops `account` from taking a Whitelisted offer.
+    /// @dev Mirrors Solana's `remove_from_whitelist`, which fails for an entry that does not exist.
+    function _removeFromWhitelist(bytes32 offerConfigId, address account) internal {
+        LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
+        _requireWhitelistedOffer(offerConfigId);
+        mapping(address => bool) storage whitelist = LibOnReStorage._appStorage().offerWhitelists[offerConfigId];
+        if (!whitelist[account]) revert WhitelistEntryNotFoundError(offerConfigId, account);
+        delete whitelist[account];
+        emit OfferWhitelistEntryRemoved(offerConfigId, account);
+    }
+
     function _setOfferConfigEnabled(bytes32 offerConfigId, bool enabled) internal {
         LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
         OfferConfig storage offer = LibOnReValidation._requireOfferConfig(offerConfigId);
@@ -153,9 +194,11 @@ library LibOnReOfferConfig {
     /// @notice Brings offers created before instance IDs and the access/execution split to the current layout.
     /// @dev Those offers hashed their flow where the instance ID is hashed now, so each keeps its ID
     /// as the instance equal to its flow ordinal. Permissioned and Permissionless offers only gain
-    /// that stored instance ID. A Worker offer also has an out-of-range access byte: it becomes
-    /// Permissionless + Worker and cannot be read until migrated, so migrate it with the upgrade.
-    /// Offers that already match their ID are skipped, which makes the call safe to repeat.
+    /// that stored instance ID. A Worker offer's access byte holds 2, which now reads as
+    /// Whitelisted with Instant execution and an empty whitelist: it cannot trade, and its worker
+    /// requests cannot be created or filled, until it becomes Permissionless + Worker here, so
+    /// migrate it with the upgrade. Offers that already match their ID, including every offer
+    /// created as Whitelisted, are skipped, which makes the call safe to repeat.
     function _migrateOfferConfigs(bytes32[] calldata offerConfigIds) internal returns (uint256 migratedCount) {
         LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
         uint256 length = offerConfigIds.length;
@@ -167,7 +210,7 @@ library LibOnReOfferConfig {
     function _migrateOfferConfig(bytes32 offerConfigId) private returns (bool migrated) {
         OfferConfig storage offer = LibOnReStorage._appStorage().offerConfigs[offerConfigId];
         if (!offer.exists) revert OfferConfigNotFoundError(offerConfigId);
-        // Read the first slot raw: a legacy Worker flow is not a valid `OfferAccess`.
+        // Read the first slot raw, as the legacy layout wrote it: the access byte holds the flow.
         uint256 firstSlot;
         // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
@@ -195,6 +238,11 @@ library LibOnReOfferConfig {
         offer.instanceId = legacyFlow;
         emit OfferConfigModeSet(offerConfigId, legacyFlow, access, execution);
         return true;
+    }
+
+    function _requireWhitelistedOffer(bytes32 offerConfigId) private view returns (OfferConfig storage offer) {
+        offer = LibOnReValidation._requireOfferConfig(offerConfigId);
+        if (offer.access != OfferAccess.Whitelisted) revert OfferNotWhitelistedError(offerConfigId);
     }
 
     function _setOfferReferences(

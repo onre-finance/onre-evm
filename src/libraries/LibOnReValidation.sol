@@ -12,6 +12,7 @@ import {
     InvalidOfferDirectionError,
     InvalidTokenError,
     KilledError,
+    NotWhitelistedError,
     OfferConfigDisabledError,
     OfferConfigNotFoundError,
     PricerDisabledError,
@@ -25,11 +26,8 @@ import {
     ConfigurableVaultKind,
     FeeConfig,
     FulfillmentRequest,
-    OfferAccess,
     OfferConfig,
     OfferDirection,
-    OfferExecution,
-    OfferFlow,
     ManagedTokenConfig,
     Pricer,
     Quoter
@@ -175,11 +173,13 @@ library LibOnReValidation {
         revert InvalidOfferDirectionError();
     }
 
-    /// @dev Legacy three-way flow still reported by `getOfferConfig` and the offer events.
-    /// A permissioned worker offer has no legacy equivalent and reports `Worker`.
-    function _legacyFlow(OfferConfig storage offerConfig) internal view returns (OfferFlow) {
-        if (offerConfig.execution == OfferExecution.Worker) return OfferFlow.Worker;
-        return offerConfig.access == OfferAccess.Permissioned ? OfferFlow.Permissioned : OfferFlow.Permissionless;
+    function _isWhitelisted(bytes32 offerConfigId, address account) internal view returns (bool) {
+        return LibOnReStorage._appStorage().offerWhitelists[offerConfigId][account];
+    }
+
+    /// @dev `account` must be on the offer's whitelist. Callers check the offer is Whitelisted.
+    function _requireWhitelisted(bytes32 offerConfigId, address account) internal view {
+        if (!_isWhitelisted(offerConfigId, account)) revert NotWhitelistedError(offerConfigId, account);
     }
 
     function _requireFulfillmentRequest(bytes32 fulfillmentRequestId)

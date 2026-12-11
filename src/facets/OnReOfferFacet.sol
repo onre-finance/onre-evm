@@ -56,6 +56,15 @@ contract OnReOfferFacet {
         LibOnReOfferConfig._setOfferPricer(offerConfigId, pricerId);
     }
 
+    /// @notice Lets `account` take the Whitelisted offer; see `LibOnReOfferConfig`.
+    function addToWhitelist(bytes32 offerConfigId, address account) external {
+        LibOnReOfferConfig._addToWhitelist(offerConfigId, account);
+    }
+
+    function removeFromWhitelist(bytes32 offerConfigId, address account) external {
+        LibOnReOfferConfig._removeFromWhitelist(offerConfigId, account);
+    }
+
     function setOfferConfigEnabled(bytes32 offerConfigId, bool enabled) external {
         LibOnReOfferConfig._setOfferConfigEnabled(offerConfigId, enabled);
     }

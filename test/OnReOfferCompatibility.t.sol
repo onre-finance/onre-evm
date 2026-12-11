@@ -2,6 +2,7 @@
 pragma solidity 0.8.35;
 
 import {Vm} from "forge-std/Vm.sol";
+import "../src/types/OnReAppEvents.sol";
 import "../src/types/OnReTypes.sol";
 import {OnReIds} from "../src/libraries/OnReIds.sol";
 import "./helpers/OnReAppTestBase.sol";
@@ -24,6 +25,8 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
     uint256 private constant OFFER_CONFIGS_MEMBER_INDEX = 6;
 
     bytes32 private constant OFFER_EXECUTED_TOPIC = 0xe97aa63f080aafac8f3fec798a034ae24510afd7ee9d260de1ba87a74b488a63;
+    bytes32 private constant OFFER_CONFIG_CREATED_TOPIC =
+        0x31e9ba6df02f513baaffb3144815580e6377084abf68add3cae67b75571a5c5c;
 
     function test_LiveMainnetOfferIdsAreStable() public pure {
         assertEq(_legacyOfferId(USDC, ONYC, OfferFlow.Permissionless), USDC_TO_ONYC_OFFER_ID);
@@ -96,13 +99,58 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         assertEq(app.getOfferConfig.selector, bytes4(0x87982501));
     }
 
-    function test_GetOfferConfigReturnsTheLegacyTwelveWordShape() public view {
-        _assertLegacyOfferView(permissionedOfferId, address(usd), address(managedToken), OfferFlow.Permissioned);
-        _assertLegacyOfferView(permissionlessOfferId, address(usd), address(managedToken), OfferFlow.Permissionless);
-        _assertLegacyOfferView(workerOfferId, address(managedToken), address(usd), OfferFlow.Worker);
+    function test_GetOfferConfigReturnsTheStoredOfferConfig() public view {
+        // Same selector as the legacy twelve-word view, but the layout is now the stored struct:
+        // sixteen static words, with instanceId and execution between direction and quoterId.
+        _assertOfferConfigWords(
+            permissionedOfferId,
+            address(usd),
+            address(managedToken),
+            OfferAccess.Permissioned,
+            0,
+            OfferExecution.Instant,
+            navQuoterId
+        );
+        _assertOfferConfigWords(
+            permissionlessOfferId,
+            address(usd),
+            address(managedToken),
+            OfferAccess.Permissionless,
+            1,
+            OfferExecution.Instant,
+            navPermissionlessQuoterId
+        );
+        _assertOfferConfigWords(
+            workerOfferId,
+            address(managedToken),
+            address(usd),
+            OfferAccess.Permissionless,
+            2,
+            OfferExecution.Worker,
+            navQuoterId
+        );
     }
 
-    function test_OfferExecutedKeepsItsTopicsAndFlowValue() public {
+    function test_GetOfferConfigV2IsGone() public view {
+        (bool ok,) = address(app).staticcall(abi.encodeWithSelector(0xea293f7a, permissionlessOfferId));
+        assertFalse(ok);
+    }
+
+    function test_OfferEventTopicsAreStable() public pure {
+        // Carrying `OfferAccess` instead of the legacy `OfferFlow` keeps the `uint8` signature.
+        assertEq(
+            keccak256("OfferConfigCreated(bytes32,address,address,uint8,uint8,bytes32,bytes32,bytes32,bytes32)"),
+            OFFER_CONFIG_CREATED_TOPIC
+        );
+        assertEq(OfferConfigCreated.selector, OFFER_CONFIG_CREATED_TOPIC);
+        assertEq(
+            keccak256("OfferExecuted(bytes32,address,uint8,uint256,uint256,uint256,uint256,uint256,uint256,uint256)"),
+            OFFER_EXECUTED_TOPIC
+        );
+        assertEq(OfferExecuted.selector, OFFER_EXECUTED_TOPIC);
+    }
+
+    function test_OfferExecutedKeepsItsTopicsAndIndexesAccess() public {
         _fundAndApproveUsd(user, 100e6);
         vm.recordLogs();
         vm.prank(user);
@@ -116,45 +164,51 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
             assertEq(logs[i].topics.length, 4);
             assertEq(logs[i].topics[1], permissionlessOfferId);
             assertEq(logs[i].topics[2], bytes32(uint256(uint160(user))));
-            assertEq(logs[i].topics[3], bytes32(uint256(uint8(OfferFlow.Permissionless))));
+            // The indexed `access` sits where the legacy `flow` did, with the same value.
+            assertEq(logs[i].topics[3], bytes32(uint256(uint8(OfferAccess.Permissionless))));
+            assertEq(uint8(OfferAccess.Permissionless), uint8(OfferFlow.Permissionless));
             assertEq(logs[i].data.length, 7 * 32);
         }
         assertTrue(found);
     }
 
-    function _assertLegacyOfferView(bytes32 offerId, address tokenIn, address tokenOut, OfferFlow flow) private view {
+    function _assertOfferConfigWords(
+        bytes32 offerId,
+        address tokenIn,
+        address tokenOut,
+        OfferAccess access,
+        uint64 instanceId,
+        OfferExecution execution,
+        bytes32 quoterId
+    ) private view {
         (bool ok, bytes memory data) = address(app).staticcall(abi.encodeWithSelector(0x87982501, offerId));
         assertTrue(ok);
-        assertEq(data.length, 12 * 32);
-        (
-            address viewTokenIn,
-            uint8 viewFlow,
-            uint8 viewDirection,
-            bytes32 viewQuoterId,
-            bytes32 viewFeeConfigId,
-            bytes32 viewProceedsVaultId,
-            bytes32 viewLiquidityVaultId,
-            address viewTokenOut,
-            uint8 viewTokenOutDecimals,
-            uint8 viewTokenInDecimals,
-            bool viewEnabled,
-            bool viewExists
-        ) = abi.decode(
-            data, (address, uint8, uint8, bytes32, bytes32, bytes32, bytes32, address, uint8, uint8, bool, bool)
-        );
+        assertEq(data.length, 16 * 32);
         bool isBuy = tokenOut == address(managedToken);
-        assertEq(viewTokenIn, tokenIn);
-        assertEq(viewFlow, uint8(flow));
-        assertEq(viewDirection, uint8(isBuy ? OfferDirection.AssetToManaged : OfferDirection.ManagedToAsset));
-        assertEq(viewQuoterId, flow == OfferFlow.Permissionless ? navPermissionlessQuoterId : navQuoterId);
-        assertEq(viewFeeConfigId, feeConfigId);
-        assertEq(viewProceedsVaultId, proceedsVaultId);
-        assertEq(viewLiquidityVaultId, liquidityVaultId);
-        assertEq(viewTokenOut, tokenOut);
-        assertEq(viewTokenOutDecimals, isBuy ? 9 : 6);
-        assertEq(viewTokenInDecimals, isBuy ? 6 : 9);
-        assertTrue(viewEnabled);
-        assertTrue(viewExists);
+        assertEq(_word(data, 0), uint256(uint160(tokenIn)));
+        assertEq(_word(data, 1), uint8(access));
+        assertEq(_word(data, 2), uint8(isBuy ? OfferDirection.AssetToManaged : OfferDirection.ManagedToAsset));
+        assertEq(_word(data, 3), instanceId);
+        assertEq(_word(data, 4), uint8(execution));
+        assertEq(bytes32(_word(data, 5)), quoterId);
+        assertEq(bytes32(_word(data, 6)), feeConfigId);
+        assertEq(bytes32(_word(data, 7)), proceedsVaultId);
+        assertEq(bytes32(_word(data, 8)), liquidityVaultId);
+        assertEq(_word(data, 9), uint256(uint160(tokenOut)));
+        assertEq(_word(data, 10), isBuy ? 9 : 6);
+        assertEq(_word(data, 11), isBuy ? 6 : 9);
+        assertEq(_word(data, 12), 1); // enabled
+        assertEq(_word(data, 13), 1); // exists
+        assertEq(_word(data, 14), 0); // pressureQuoterId
+        assertEq(_word(data, 15), 0); // pricerId
+        // The typed getter decodes the same bytes.
+        assertEq(keccak256(abi.encode(app.getOfferConfig(offerId))), keccak256(data));
+    }
+
+    function _word(bytes memory data, uint256 index) private pure returns (uint256 value) {
+        assembly ("memory-safe") {
+            value := mload(add(add(data, 0x20), mul(index, 0x20)))
+        }
     }
 
     /// @dev The original derivation, restated here so the pin does not depend on `OnReIds`.

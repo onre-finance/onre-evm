@@ -24,13 +24,13 @@ contract OnReOfferIdentityTest is OnReAppTestBase {
         bytes32 offerId = _makeInstance(41);
 
         assertEq(offerId, OnReIds._offerConfigId(address(usd), address(managedToken), 41));
-        OfferConfig memory offer = app.getOfferConfigV2(offerId);
+        OfferConfig memory offer = app.getOfferConfig(offerId);
         assertEq(offer.instanceId, 41);
         assertEq(offer.tokenIn, address(usd));
         assertEq(offer.tokenOut, address(managedToken));
         assertTrue(offer.exists);
         // Offers created through the pre-instance path sit at the instance equal to their flow ordinal.
-        assertEq(app.getOfferConfigV2(permissionlessOfferId).instanceId, uint64(uint8(OfferFlow.Permissionless)));
+        assertEq(app.getOfferConfig(permissionlessOfferId).instanceId, uint64(uint8(OfferFlow.Permissionless)));
     }
 
     function test_SeveralOffersOfOnePairCanCoexist() public {
@@ -56,7 +56,7 @@ contract OnReOfferIdentityTest is OnReAppTestBase {
         bytes32 missing = keccak256("missing offer");
 
         vm.expectRevert(abi.encodeWithSelector(OfferConfigNotFoundError.selector, missing));
-        app.getOfferConfigV2(missing);
+        app.getOfferConfig(missing);
     }
 
     function _makeInstance(uint64 instanceId) private returns (bytes32) {

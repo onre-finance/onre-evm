@@ -72,6 +72,9 @@ abstract contract OfferConfiguration is OnReOps {
         string proceedsVault;
         string liquidityVault;
         bool enabled;
+        // Whitelisted offers only; optional in the config, empty when absent. Setup adds the
+        // accounts missing from the offer's whitelist and never removes one.
+        address[] whitelist;
     }
 
     struct Configuration {
@@ -159,6 +162,14 @@ abstract contract OfferConfiguration is OnReOps {
             offer.proceedsVault = vm.parseJsonString(json, string.concat(p, ".proceedsVault"));
             offer.liquidityVault = vm.parseJsonString(json, string.concat(p, ".liquidityVault"));
             offer.enabled = vm.parseJsonBool(json, string.concat(p, ".enabled"));
+            if (vm.keyExistsJson(json, string.concat(p, ".whitelist"))) {
+                require(offer.access == OfferAccess.Whitelisted, "Only whitelisted offers have a whitelist");
+                offer.whitelist = vm.parseJsonAddressArray(json, string.concat(p, ".whitelist"));
+            }
+            require(
+                offer.access != OfferAccess.Whitelisted || offer.execution == OfferExecution.Instant,
+                "Whitelisted offers require instant execution"
+            );
             config.offers[i] = offer;
         }
     }
@@ -328,6 +339,7 @@ abstract contract OfferConfiguration is OnReOps {
     function _access(string memory name) private pure returns (OfferAccess) {
         if (_is(name, "permissionless")) return OfferAccess.Permissionless;
         if (_is(name, "permissioned")) return OfferAccess.Permissioned;
+        if (_is(name, "whitelisted")) return OfferAccess.Whitelisted;
         revert("Unknown offer access");
     }
 

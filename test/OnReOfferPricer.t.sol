@@ -179,12 +179,12 @@ contract OnReOfferPricerTest is OnReAppTestBase {
     }
 
     function test_SetOfferPricerIsStoredEmittedAndReversible() public {
-        assertEq(app.getOfferConfigV2(permissionlessOfferId).pricerId, bytes32(0));
+        assertEq(app.getOfferConfig(permissionlessOfferId).pricerId, bytes32(0));
 
         vm.expectEmit(address(app));
         emit OfferPricerSet(permissionlessOfferId, bytes32(0), secondPricerId);
         app.setOfferPricer(permissionlessOfferId, secondPricerId);
-        assertEq(app.getOfferConfigV2(permissionlessOfferId).pricerId, secondPricerId);
+        assertEq(app.getOfferConfig(permissionlessOfferId).pricerId, secondPricerId);
         assertEq(_buy(permissionlessOfferId, 100e6), 50e9);
 
         vm.expectRevert(NoChangeError.selector);
@@ -237,7 +237,7 @@ contract OnReOfferPricerTest is OnReAppTestBase {
         vm.expectEmit(address(app));
         emit OfferPricerSet(offerId, bytes32(0), secondPricerId);
         assertEq(app.makeOfferConfig(_buyOfferParams(10, secondPricerId)), offerId);
-        assertEq(app.getOfferConfigV2(offerId).pricerId, secondPricerId);
+        assertEq(app.getOfferConfig(offerId).pricerId, secondPricerId);
 
         bytes32 missingPricerId = keccak256("missing pricer");
         vm.expectRevert(abi.encodeWithSelector(PricerNotFoundError.selector, missingPricerId));
@@ -288,7 +288,7 @@ contract OnReOfferPricerTest is OnReAppTestBase {
         app.updateOfferConfigReferences(
             selectedBuyOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, bytes32(0)
         );
-        assertEq(app.getOfferConfigV2(selectedBuyOfferId).pricerId, secondPricerId);
+        assertEq(app.getOfferConfig(selectedBuyOfferId).pricerId, secondPricerId);
     }
 
     function test_PricerIdIsAppendedAfterTheExistingOfferSlots() public view {

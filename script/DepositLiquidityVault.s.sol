@@ -9,6 +9,8 @@ import {OfferConfiguration} from "./base/OfferConfiguration.sol";
 
 /// Run with ONRE_ENV, --rpc-url, and --sig "run(string,uint256)" <offerName> <amountInBaseUnits>.
 /// Uses the named offer's asset token and liquidity vault; the Safe must already hold the funds.
+/// Decodes `getOfferConfig` as the stored `OfferConfig`, so it needs a Diamond cut to this
+/// version: against an older one the call returns the shorter legacy view and the script reverts.
 contract DepositLiquidityVault is OfferConfiguration {
     function run(string memory offerName, uint256 amount) external {
         Environment memory env = _loadEnvironment();

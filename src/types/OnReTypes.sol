@@ -5,18 +5,25 @@ enum PricingDenomination {
     Usd
 }
 
-/// @dev Legacy combined mode. Offers store `OfferAccess` and `OfferExecution`; this enum only
-/// remains in `OfferConfigView` and in the `OfferConfigCreated` and `OfferExecuted` events.
+/// @dev Legacy combined mode of offers created before instance IDs. It is in no ABI: its
+/// ordinals only recognise such offers, whose IDs hashed the flow where the instance ID is
+/// hashed now and whose access byte holds it (`migrateOfferConfigs`), and name the legacy
+/// `flow` key of the setup configs. Its `Worker` (2) shares its value with
+/// `OfferAccess.Whitelisted`.
 enum OfferFlow {
     Permissioned,
     Permissionless,
     Worker
 }
 
-/// @notice Who may trade: users holding an approver signature, or anyone.
+/// @notice Who may trade: users holding an approver signature, anyone, or the accounts the
+/// boss has whitelisted on the offer.
+/// @dev Ordinals match Solana's `OfferAccess`. `Whitelisted` (2) offers execute instantly only,
+/// and an approval never opens them.
 enum OfferAccess {
     Permissioned,
-    Permissionless
+    Permissionless,
+    Whitelisted
 }
 
 /// @notice How a trade settles: atomically in `takeOffer`, or as an escrowed request the worker fills.
@@ -155,7 +162,8 @@ struct BufferState {
 struct OfferConfig {
     address tokenIn;
     /// @dev Occupies the byte that held the legacy `OfferFlow`: Permissioned and Permissionless
-    /// keep their values; a legacy Worker value (2) must be migrated before the offer is read.
+    /// keep their values. A legacy Worker value (2) reads as `Whitelisted` until
+    /// `migrateOfferConfigs` rewrites it; its stored `instanceId` does not reproduce its ID.
     OfferAccess access;
     OfferDirection direction;
     /// @dev Identity within the directed pair: the offer ID is derived from `(tokenIn, tokenOut, instanceId)`.
@@ -176,23 +184,6 @@ struct OfferConfig {
     /// @dev Pricer that prices this offer's trades; zero selects the managed token's canonical
     /// USD Pricer (instance 0). Token-wide values never follow this choice.
     bytes32 pricerId;
-}
-
-/// @notice Stable return shape of `getOfferConfig`.
-/// @dev Integrators decode this layout, so it stays fixed while the stored `OfferConfig` evolves.
-struct OfferConfigView {
-    address tokenIn;
-    OfferFlow flow;
-    OfferDirection direction;
-    bytes32 quoterId;
-    bytes32 feeConfigId;
-    bytes32 proceedsVaultId;
-    bytes32 liquidityVaultId;
-    address tokenOut;
-    uint8 tokenOutDecimals;
-    uint8 tokenInDecimals;
-    bool enabled;
-    bool exists;
 }
 
 struct MakeOfferConfigParams {

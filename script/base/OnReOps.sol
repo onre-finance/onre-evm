@@ -83,6 +83,10 @@ abstract contract OnReOps is SafeScript {
         _diamondCall("makeOfferConfig", abi.encodeCall(IDiamondProxy.makeOfferConfig, (params)));
     }
 
+    function _addToWhitelist(bytes32 offerId, address account) internal {
+        _diamondCall("addToWhitelist", abi.encodeCall(IDiamondProxy.addToWhitelist, (offerId, account)));
+    }
+
     function _setOfferConfigEnabled(bytes32 offerId, bool enabled) internal {
         _diamondCall("setOfferConfigEnabled", abi.encodeCall(IDiamondProxy.setOfferConfigEnabled, (offerId, enabled)));
     }

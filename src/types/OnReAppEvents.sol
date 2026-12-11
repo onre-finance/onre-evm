@@ -63,7 +63,8 @@ event FeeConfigEnabledSet(bytes32 indexed feeConfigId, bool enabled);
 event FeeConfigTokenDecimalsSet(bytes32 indexed feeConfigId, uint8 tokenDecimals);
 
 /// @dev `access` sits in the position that held the legacy `flow`; both encode as `uint8`. The
-/// custody split added `destinationVaultId`, which changed the topic.
+/// custody split added `destinationVaultId` and the paid-share burn `haircutVaultId`, each of which
+/// changed the topic.
 event OfferConfigCreated(
     bytes32 indexed offerConfigId,
     address indexed tokenIn,
@@ -74,7 +75,8 @@ event OfferConfigCreated(
     bytes32 feeConfigId,
     bytes32 proceedsVaultId,
     bytes32 sourceVaultId,
-    bytes32 destinationVaultId
+    bytes32 destinationVaultId,
+    bytes32 haircutVaultId
 );
 /// @dev Emitted next to `OfferConfigCreated`, which does not carry the instance ID or execution.
 event OfferConfigModeSet(
@@ -86,7 +88,8 @@ event OfferConfigReferencesUpdated(
     bytes32 feeConfigId,
     bytes32 proceedsVaultId,
     bytes32 sourceVaultId,
-    bytes32 destinationVaultId
+    bytes32 destinationVaultId,
+    bytes32 haircutVaultId
 );
 event OfferConfigEnabledSet(bytes32 indexed offerConfigId, bool enabled);
 event OfferPressureQuoterSet(bytes32 indexed offerConfigId, bytes32 previousPressureQuoterId, bytes32 pressureQuoterId);

@@ -41,10 +41,11 @@ contract OnReOfferFacet {
         bytes32 feeConfigId,
         bytes32 proceedsVaultId,
         bytes32 sourceVaultId,
-        bytes32 destinationVaultId
+        bytes32 destinationVaultId,
+        bytes32 haircutVaultId
     ) external {
         LibOnReOfferConfig._updateOfferConfigReferences(
-            offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId
+            offerConfigId, quoterId, feeConfigId, proceedsVaultId, sourceVaultId, destinationVaultId, haircutVaultId
         );
     }
 

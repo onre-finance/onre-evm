@@ -73,6 +73,9 @@ abstract contract OfferConfiguration is OnReOps {
         // Liquidity vault names, "none" when absent; see `_offerCustody`.
         string sourceVault;
         string destinationVault;
+        // Haircut vault name, "none" when absent; optional in the config. Prop AMM sells without a
+        // destination require one and every other offer must omit it.
+        string haircutVault;
         bool enabled;
         // Whitelisted offers only; optional in the config, empty when absent. Setup adds the
         // accounts missing from the offer's whitelist and never removes one.
@@ -163,6 +166,7 @@ abstract contract OfferConfiguration is OnReOps {
             offer.feeConfig = vm.parseJsonString(json, string.concat(p, ".feeConfig"));
             offer.proceedsVault = vm.parseJsonString(json, string.concat(p, ".proceedsVault"));
             (offer.sourceVault, offer.destinationVault) = _offerCustody(json, p, offer.direction);
+            offer.haircutVault = _haircutVault(json, p);
             offer.enabled = vm.parseJsonBool(json, string.concat(p, ".enabled"));
             if (vm.keyExistsJson(json, string.concat(p, ".whitelist"))) {
                 require(offer.access == OfferAccess.Whitelisted, "Only whitelisted offers have a whitelist");
@@ -353,6 +357,12 @@ abstract contract OfferConfiguration is OnReOps {
         destinationVault = hasDestination ? vm.parseJsonString(json, string.concat(p, ".destinationVault")) : "none";
     }
 
+    /// Offers name their Haircut vault with `haircutVault`; omitted, it reads "none".
+    function _haircutVault(string memory json, string memory p) private view returns (string memory) {
+        string memory key = string.concat(p, ".haircutVault");
+        return vm.keyExistsJson(json, key) ? vm.parseJsonString(json, key) : "none";
+    }
+
     /// Only instant permissionless trades route through the settlement account.
     function _usesSettlementAccount(OfferDefinition memory offer) internal pure returns (bool) {
         return offer.access == OfferAccess.Permissionless && offer.execution == OfferExecution.Instant;
@@ -401,6 +411,7 @@ abstract contract OfferConfiguration is OnReOps {
         if (_is(name, "proceeds")) return ConfigurableVaultKind.Proceeds;
         if (_is(name, "liquidity")) return ConfigurableVaultKind.Liquidity;
         if (_is(name, "bufferReserve")) return ConfigurableVaultKind.BufferReserve;
+        if (_is(name, "haircut")) return ConfigurableVaultKind.Haircut;
         revert("Unknown vault kind");
     }
 

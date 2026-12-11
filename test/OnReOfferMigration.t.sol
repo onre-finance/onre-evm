@@ -98,6 +98,7 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
                 proceedsVaultId: proceedsVaultId,
                 sourceVaultId: bytes32(0),
                 destinationVaultId: bytes32(0),
+                haircutVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );
@@ -161,6 +162,7 @@ contract OnReOfferMigrationTest is OnReAppTestBase {
                 proceedsVaultId: proceedsVaultId,
                 sourceVaultId: bytes32(0),
                 destinationVaultId: bytes32(0),
+                haircutVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );

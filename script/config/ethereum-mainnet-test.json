@@ -55,6 +55,12 @@
       "instanceId": 0,
       "withdrawalDestination": "0x0F8326Eff929B23d01991990c5b4bC1dd9B5e8a4",
       "refillTargetBps": 0
+    },
+    "haircut": {
+      "kind": "haircut",
+      "instanceId": 0,
+      "withdrawalDestination": "0x0F8326Eff929B23d01991990c5b4bC1dd9B5e8a4",
+      "refillTargetBps": 0
     }
   },
   "feeConfigs": {
@@ -92,7 +98,8 @@
       "quoter": "usdc-prop-amm",
       "feeConfig": "trade-fee",
       "proceedsVault": "proceeds",
-      "liquidityVault": "liquidity"
+      "liquidityVault": "liquidity",
+      "haircutVault": "haircut"
     }
   }
 }

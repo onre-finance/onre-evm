@@ -30,6 +30,7 @@ contract OnReOfferModeTest is OnReAppTestBase {
             feeConfigId,
             proceedsVaultId,
             bytes32(0),
+            bytes32(0),
             bytes32(0)
         );
         vm.expectEmit(address(app));
@@ -46,6 +47,7 @@ contract OnReOfferModeTest is OnReAppTestBase {
                 proceedsVaultId: proceedsVaultId,
                 sourceVaultId: bytes32(0),
                 destinationVaultId: bytes32(0),
+                haircutVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );
@@ -204,6 +206,9 @@ contract OnReOfferModeTest is OnReAppTestBase {
                 proceedsVaultId: proceedsVaultId,
                 sourceVaultId: _isRegisteredManagedToken(tokenIn) ? liquidityVaultId : bytes32(0),
                 destinationVaultId: _isRegisteredManagedToken(tokenIn) ? bytes32(0) : liquidityVaultId,
+                haircutVaultId: _isRegisteredManagedToken(tokenIn) && _isPropAmmQuoter(quoterId)
+                    ? haircutVaultId
+                    : bytes32(0),
                 pricerId: bytes32(0)
             })
         );

@@ -185,8 +185,10 @@ library LibOnReQuoter {
         return QuoteResult({price: price, amountOut: amountOut});
     }
 
+    /// @dev The NAV output for `netInputAmount` at `price`: a NAV quote, and the raw output a Prop AMM
+    /// sell's curve reduces.
     function _quoteByDirection(OfferConfig storage offer, uint256 netInputAmount, uint256 price)
-        private
+        internal
         view
         returns (uint256)
     {

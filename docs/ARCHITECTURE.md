@@ -28,7 +28,7 @@ generates against, so the layout has to match what its templates import. See
   `takeOffer` execution.
 - `OnReFulfillmentFacet` implements escrowed worker requests and partial fills.
 - `OnReConfigurableVaultFacet` implements reusable Fee, Proceeds, Liquidity,
-  and BufferReserve vault instances.
+  BufferReserve, and Haircut vault instances.
 - `OnReBufferFacet` implements per-token Buffer configuration, accrual, manual
   settlement, boss-authorized reserve burns for USD asset adjustments, and the
   token supply-change callback.
@@ -141,13 +141,15 @@ lookahead. This admission check does not rewrite vectors already in storage.
 
 ## Vault boundary
 
-The Diamond has four reusable vault kinds: `Fee`, `Proceeds`, `Liquidity`, and
-`BufferReserve`. Each vault instance has one fixed withdrawal destination and
+The Diamond has five reusable vault kinds: `Fee`, `Proceeds`, `Liquidity`,
+`BufferReserve`, and `Haircut`. Each vault instance has one fixed withdrawal destination and
 an independent logical balance per ERC-20 token. Tokens remain physically held
 by the Diamond.
 
-Anyone may deposit. Fee and Proceeds withdrawals are permissionless; Liquidity
-and BufferReserve withdrawals require `DEFAULT_ADMIN_ROLE`. Withdrawals can only
+Anyone may deposit. Fee and Proceeds withdrawals are permissionless; Liquidity,
+BufferReserve, and Haircut withdrawals require `DEFAULT_ADMIN_ROLE`. A Haircut
+vault holds the managed tokens Prop AMM sells keep instead of burning; it has no
+refill target. Withdrawals can only
 send to the configured destination. `withdrawConfigurableVault` requires a
 nonzero amount; `withdrawAllConfigurableVault` withdraws the selected token's
 full logical vault balance and reverts if it is empty. Both paths reject
@@ -172,7 +174,9 @@ mint and burn authority. Successful `AssetToManaged` settlement mints the quoted
 output for the user, while `ManagedToAsset` settlement burns the net
 managed-token input before releasing asset liquidity. An offer with a source
 vault pays a buy from that vault's managed-token inventory instead, and one with a
-destination vault keeps a sell's input there instead of burning it. Permissioned and worker
+destination vault keeps a sell's input there instead of burning it. A Prop AMM sell
+without a destination burns only the share of its input it paid for and keeps the
+haircut share in its Haircut vault. Permissioned and worker
 settlement is direct.
 Permissionless settlement routes input as user to settlement account to Diamond,
 then routes output as Diamond or mint to settlement account to user. The

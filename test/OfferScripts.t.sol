@@ -22,6 +22,7 @@ import {
     OfferConfigDisabledError,
     MinimumAmountOutNotMetError,
     ConfigurableVaultNotFoundError,
+    HaircutVaultRequiredError,
     InvalidFlowQuoterError,
     InvalidOfferDirectionError
 } from "../src/types/OnReAppErrors.sol";
@@ -313,6 +314,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "proceeds",
                     "none",
                     "none",
+                    "none",
                     true,
                     new address[](0)
                 )
@@ -331,6 +333,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "nav-permissionless",
                     "buy-fee",
                     "proceeds",
+                    "none",
                     "none",
                     "none",
                     true,
@@ -489,7 +492,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     usdgOffer.feeConfigId,
                     usdgOffer.proceedsVaultId,
                     bytes32(0),
-                    OnReIds._configurableVaultId(ConfigurableVaultKind.Liquidity, 0)
+                    OnReIds._configurableVaultId(ConfigurableVaultKind.Liquidity, 0),
+                    bytes32(0)
                 )
             )
         );
@@ -524,7 +528,9 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         bytes32 vault = app.createConfigurableVault(ConfigurableVaultKind.Liquidity, 0, address(this), 1000);
         bytes32 offerId = _offer(address(usdc));
         OfferConfig memory offer = app.getOfferConfig(offerId);
-        app.updateOfferConfigReferences(offerId, offer.quoterId, offer.feeConfigId, offer.proceedsVaultId, vault, vault);
+        app.updateOfferConfigReferences(
+            offerId, offer.quoterId, offer.feeConfigId, offer.proceedsVaultId, vault, vault, bytes32(0)
+        );
         setupScript.run();
         assertEq(app.getOfferConfig(offerId).sourceVaultId, bytes32(0));
         assertEq(app.getOfferConfig(offerId).destinationVaultId, bytes32(0));
@@ -655,6 +661,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "proceeds",
                     "none",
                     "none",
+                    "none",
                     true,
                     new address[](0)
                 )
@@ -674,6 +681,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "buy-fee",
                     "proceeds",
                     "liquidity",
+                    "none",
                     "none",
                     true,
                     new address[](0)
@@ -796,7 +804,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
     function test_ParseBaseSepoliaIncludesThreeBufferVaultsAndNoBufferFeeConfigs() public {
         OfferConfigurationHarness reader = new OfferConfigurationHarness();
         OfferConfiguration.Configuration memory parsed = reader.parse(vm.readFile("script/config/base-sepolia.json"));
-        assertEq(parsed.vaults.length, 6);
+        assertEq(parsed.vaults.length, 7);
         assertEq(parsed.feeConfigs.length, 2);
         uint256 bufferVaults;
         for (uint256 i; i < parsed.vaults.length; ++i) {
@@ -824,12 +832,15 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
             if (parsed.offers[i].direction == OfferDirection.AssetToManaged) {
                 assertEq(parsed.offers[i].sourceVault, "none");
                 assertEq(parsed.offers[i].destinationVault, "none");
+                assertEq(parsed.offers[i].haircutVault, "none");
                 buys++;
             } else {
                 assertEq(parsed.offers[i].name, "onyc-to-usdg-prop");
                 // The legacy `liquidityVault` key names a sell's source.
                 assertEq(parsed.offers[i].sourceVault, "usdg-liquidity");
                 assertEq(parsed.offers[i].destinationVault, "none");
+                // A Prop AMM sell without a destination keeps its haircut.
+                assertEq(parsed.offers[i].haircutVault, "haircut");
                 assertEq(parsed.offers[i].feeConfig, "usdg-prop-fee");
                 assertEq(parsed.offers[i].quoter, "usdg-prop-amm");
                 sells++;
@@ -896,6 +907,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "nav",
                     "buy-fee",
                     "proceeds",
+                    "none",
                     "none",
                     "none",
                     true,
@@ -1095,6 +1107,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "proceeds",
                     "liquidity",
                     "none",
+                    "none",
                     true,
                     new address[](0)
                 )
@@ -1231,6 +1244,118 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         reader.parse(_custodyJson("assetToManaged", '"comment":"no custody keys"'));
     }
 
+    function test_ParserReadsTheOptionalHaircutVault() public {
+        OfferConfigurationHarness reader = new OfferConfigurationHarness();
+        OfferConfiguration.OfferDefinition memory offer =
+            reader.parse(_custodyJson("managedToAsset", '"sourceVault":"out","haircutVault":"cut"')).offers[0];
+        assertEq(offer.sourceVault, "out");
+        assertEq(offer.haircutVault, "cut");
+        offer = reader.parse(_custodyJson("managedToAsset", '"sourceVault":"out"')).offers[0];
+        assertEq(offer.haircutVault, "none");
+
+        OfferConfiguration.Configuration memory parsed = reader.parse(
+            '{"pricers":{},"quoters":{},"vaults":{"cut":{"kind":"haircut","instanceId":3,"withdrawalDestination":"0x0000000000000000000000000000000000000003","refillTargetBps":0}},"feeConfigs":{},"offers":{}}'
+        );
+        assertEq(uint8(parsed.vaults[0].kind), uint8(ConfigurableVaultKind.Haircut));
+        assertEq(parsed.vaults[0].instanceId, 3);
+    }
+
+    /// @dev The Safe step after the cut for a live Prop AMM sell that predates the Haircut vault:
+    /// naming one in the config makes setup create the vault and update the offer's references.
+    function test_SetupGivesAPropAmmSellItsHaircutVault() public {
+        _addUsdGPropAmmSell("haircut");
+        setupScript.configure(environment, config);
+        setupScript.run();
+        bytes32 offerId = OnReIds._offerConfigId(address(managed), address(usdg), 1);
+        bytes32 haircutVaultId = OnReIds._configurableVaultId(ConfigurableVaultKind.Haircut, 0);
+        assertEq(app.getOfferConfig(offerId).haircutVaultId, haircutVaultId);
+        assertEq(uint8(app.getConfigurableVault(haircutVaultId).kind), uint8(ConfigurableVaultKind.Haircut));
+        setupScript.run();
+        assertEq(setupScript.transactionCount(), 0);
+
+        // An offer stored before the field reads zero; setup restores the configured vault.
+        uint256 slot =
+            uint256(keccak256(abi.encode(offerId, uint256(APP_STORAGE_LOCATION) + OFFER_CONFIGS_MEMBER_INDEX)));
+        vm.store(address(app), bytes32(slot + 9), bytes32(0));
+        OfferConfig memory offer = app.getOfferConfig(offerId);
+        setupScript.run();
+        assertEq(setupScript.transactionCount(), 1);
+        assertEq(
+            setupScript.transactionData(0),
+            abi.encodeCall(
+                IDiamondProxy.updateOfferConfigReferences,
+                (
+                    offerId,
+                    offer.quoterId,
+                    offer.feeConfigId,
+                    offer.proceedsVaultId,
+                    offer.sourceVaultId,
+                    bytes32(0),
+                    haircutVaultId
+                )
+            )
+        );
+        assertEq(app.getOfferConfig(offerId).haircutVaultId, haircutVaultId);
+    }
+
+    function test_SetupRefusesAPropAmmSellWithoutAHaircutVault() public {
+        _addUsdGPropAmmSell("none");
+        setupScript.configure(environment, config);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                HaircutVaultRequiredError.selector, OnReIds._offerConfigId(address(managed), address(usdg), 1)
+            )
+        );
+        setupScript.run();
+    }
+
+    function _addUsdGPropAmmSell(string memory haircutVault) private {
+        config.quoters
+            .push(
+                OfferConfiguration.QuoterDefinition(
+                    "prop-usdg",
+                    QuoterKind.PropAmm,
+                    0,
+                    address(managed),
+                    address(usdg),
+                    PropAmmConfig(300, 19000, 20, 2000, 20000, 3650)
+                )
+            );
+        config.vaults
+            .push(
+                OfferConfiguration.VaultDefinition(
+                    "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 0, 0, 0, address(0)
+                )
+            );
+        config.vaults
+            .push(
+                OfferConfiguration.VaultDefinition(
+                    "haircut", ConfigurableVaultKind.Haircut, 0, address(this), 0, 0, 0, address(0)
+                )
+            );
+        config.offers
+            .push(
+                OfferConfiguration.OfferDefinition(
+                    "onyc-to-usdg",
+                    address(managed),
+                    address(usdg),
+                    OfferDirection.ManagedToAsset,
+                    1,
+                    OfferAccess.Permissionless,
+                    OfferExecution.Instant,
+                    "onyc-usd",
+                    "prop-usdg",
+                    "buy-fee",
+                    "proceeds",
+                    "liquidity",
+                    "none",
+                    haircutVault,
+                    true,
+                    new address[](0)
+                )
+            );
+    }
+
     function test_SetupCreatesAnOfferWithItsDestinationAndRerunDoesNothing() public {
         config.vaults
             .push(
@@ -1364,6 +1489,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                 proceedsVaultId: live.proceedsVaultId,
                 sourceVaultId: bytes32(0),
                 destinationVaultId: bytes32(0),
+                haircutVaultId: bytes32(0),
                 pricerId: bytes32(0)
             })
         );
@@ -1429,6 +1555,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "proceeds",
                     "none",
                     "none",
+                    "none",
                     true,
                     new address[](0)
                 )
@@ -1467,6 +1594,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     "nav-permissionless",
                     "buy-fee",
                     "proceeds",
+                    "none",
                     "none",
                     "none",
                     true,
@@ -1508,7 +1636,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
             functionSelectors: replaced
         });
         IDiamondCut(address(app)).diamondCut(cut, address(0), "");
-        // Shorter than the seventeen-word `OfferConfig` the typed binding decodes.
+        // Shorter than the eighteen-word `OfferConfig` the typed binding decodes.
         assertEq(_preCutOfferView(_offer(address(usdc))).length, 12 * 32);
     }
 

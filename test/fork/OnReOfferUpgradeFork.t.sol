@@ -3,8 +3,9 @@ pragma solidity 0.8.35;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {Test} from "forge-std/Test.sol";
+import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {Vm} from "forge-std/Vm.sol";
+import {DiamondCutFacet} from "../../src/diamond/contracts/facets/DiamondCutFacet.sol";
 import {IDiamondCut} from "../../src/diamond/contracts/interfaces/IDiamondCut.sol";
 import {IDiamondLoupe} from "../../src/diamond/contracts/interfaces/IDiamondLoupe.sol";
 import {IDiamondProxy} from "../../src/generated/IDiamondProxy.sol";
@@ -23,15 +24,29 @@ import {
 } from "../../src/types/OnReTypes.sol";
 import {OnReIds} from "../../src/libraries/OnReIds.sol";
 import {OnReMath} from "../../src/libraries/OnReMath.sol";
+import {UpgraderRoleManagedSeparatelyError} from "../../src/types/OnReAppErrors.sol";
+import {EnvironmentScript} from "../../script/base/EnvironmentScript.sol";
+import {PrepareUpgraderMigrationCutHarness} from "../OnReUpgraderMigration.t.sol";
+import {ForkRoleHolders} from "./ForkRoleHolders.sol";
 
 /// @notice Rehearses the offer identity upgrade against the live Ethereum mainnet Diamond.
 /// @dev Runs only when ETH_MAINNET_RPC_URL is set:
 /// `ETH_MAINNET_RPC_URL=<rpc> forge test --match-contract OnReOfferUpgradeForkTest -vv`.
 /// The cut is built the way Gemforge builds it: every application facet is redeployed, existing
 /// selectors are replaced, new ones added, and selectors that no longer exist removed.
-contract OnReOfferUpgradeForkTest is Test {
+/// `script/PrepareUpgraderMigrationCut.s.sol` then turns it into the migration cut and simulates
+/// it, executed by the Diamond's live `UPGRADER_ROLE` holder (the upgrade Safe), with every other
+/// live holder taken from the Diamond's `RoleGranted` history (see `ForkRoleHolders` for the RPC
+/// it needs).
+contract OnReOfferUpgradeForkTest is ForkRoleHolders {
     address private constant DIAMOND = 0xf199FC4f70a020745c41aa452A0dc43DB9a2ca2D;
     address private constant SAFE = 0xbD590530dC8AD7427a526Bd071e4f3B6047B605E;
+    // The live Diamond's only `UPGRADER_ROLE` holder.
+    address private constant UPGRADE_SAFE = 0x7EF04d8026b553D7AB16C6D4f91878F5345E142b;
+    // Gemforge deployment wallet of the live Diamond, its bootstrap upgrader.
+    address private constant DEPLOYER = 0x325a2677B86eDD54Cfe7F412f2024a87b988bc4d;
+    uint256 private constant DIAMOND_DEPLOYMENT_BLOCK = 26_233_811;
+    bytes32 private constant UPGRADER_ROLE = keccak256("ONRE_UPGRADER_ROLE");
 
     bytes32 private constant USDC_TO_ONYC = 0xc157e1b42a0d156ed9cdf581d84aa25bcc7f4791874ea5bedcbeddd05fda1cbd;
     bytes32 private constant USDG_TO_ONYC = 0x97e2af726c8996c5cf593102de2f73798fe2edb30b4cb1c120e29446fc1b35cc;
@@ -48,6 +63,7 @@ contract OnReOfferUpgradeForkTest is Test {
 
     IDiamondProxy private app = IDiamondProxy(DIAMOND);
     address private trader = makeAddr("trader");
+    address private upgradeTimelock = makeAddr("upgradeTimelock");
     bool private forked;
 
     /// @dev The twelve-word shape the live, pre-cut `getOfferConfig` returns under the same
@@ -400,10 +416,75 @@ contract OnReOfferUpgradeForkTest is Test {
         }
     }
 
-    function _upgrade() private {
-        bytes32 upgraderRole = app.UPGRADER_ROLE();
-        vm.prank(SAFE);
-        app.grantRole(upgraderRole, address(this));
+    function test_UpgradeMakesTheUpgradeSafeTheSingleUpgrader() public {
+        if (!forked) {
+            vm.skip(true);
+            return;
+        }
+        address boss = app.boss();
+        address legacyCutFacet = IDiamondLoupe(DIAMOND).facetAddress(IDiamondCut.diamondCut.selector);
+        address[] memory otherHolders = _upgrade();
+
+        assertEq(app.upgrader(), UPGRADE_SAFE);
+        assertEq(app.pendingUpgrader(), address(0));
+        assertTrue(app.hasRole(UPGRADER_ROLE, UPGRADE_SAFE));
+        address cutFacet = IDiamondLoupe(DIAMOND).facetAddress(IDiamondCut.diamondCut.selector);
+        assertTrue(cutFacet != legacyCutFacet, "diamondCut not replaced");
+        assertEq(cutFacet.codehash, keccak256(type(DiamondCutFacet).runtimeCode));
+        for (uint256 i; i < otherHolders.length; ++i) {
+            assertFalse(app.hasRole(UPGRADER_ROLE, otherHolders[i]), "live holder kept UPGRADER_ROLE");
+            _expectCutUnauthorized(otherHolders[i]);
+        }
+        address[3] memory outsiders = [boss, DEPLOYER, upgradeTimelock];
+        for (uint256 i; i < outsiders.length; ++i) {
+            assertFalse(app.hasRole(UPGRADER_ROLE, outsiders[i]));
+            _expectCutUnauthorized(outsiders[i]);
+        }
+        assertEq(app.boss(), boss);
+
+        vm.startPrank(boss);
+        vm.expectRevert(UpgraderRoleManagedSeparatelyError.selector);
+        app.grantRole(UPGRADER_ROLE, boss);
+        vm.expectRevert(UpgraderRoleManagedSeparatelyError.selector);
+        app.revokeRole(UPGRADER_ROLE, UPGRADE_SAFE);
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, boss, UPGRADER_ROLE)
+        );
+        app.beginUpgraderTransfer(boss);
+        vm.stopPrank();
+
+        // The upgrade Safe keeps cutting and hands the upgrader to a timelock in two steps.
+        vm.prank(UPGRADE_SAFE);
+        IDiamondCut(DIAMOND).diamondCut(new IDiamondCut.FacetCut[](0), address(0), "");
+        vm.prank(UPGRADE_SAFE);
+        app.beginUpgraderTransfer(upgradeTimelock);
+        assertFalse(app.hasRole(UPGRADER_ROLE, upgradeTimelock));
+        vm.prank(upgradeTimelock);
+        app.acceptUpgraderTransfer();
+        assertEq(app.upgrader(), upgradeTimelock);
+        assertTrue(app.hasRole(UPGRADER_ROLE, upgradeTimelock));
+        assertFalse(app.hasRole(UPGRADER_ROLE, UPGRADE_SAFE));
+        _expectCutUnauthorized(UPGRADE_SAFE);
+        vm.prank(upgradeTimelock);
+        IDiamondCut(DIAMOND).diamondCut(new IDiamondCut.FacetCut[](0), address(0), "");
+    }
+
+    /// @dev The live upgrade: Gemforge's cut goes through `PrepareUpgraderMigrationCut`, which adds
+    /// the current `diamondCut` and the migration and simulates the result as the live upgrade
+    /// Safe, listing every other live holder. Returns those other holders.
+    function _upgrade() private returns (address[] memory otherHolders) {
+        address[] memory holders = _currentRoleHolders(DIAMOND, UPGRADER_ROLE, DIAMOND_DEPLOYMENT_BLOCK);
+        otherHolders = new address[](holders.length);
+        uint256 count;
+        bool executorHolds;
+        for (uint256 i; i < holders.length; ++i) {
+            if (holders[i] == UPGRADE_SAFE) executorHolds = true;
+            else otherHolders[count++] = holders[i];
+        }
+        assertTrue(executorHolds, "the upgrade Safe no longer holds UPGRADER_ROLE");
+        assembly ("memory-safe") {
+            mstore(otherHolders, count)
+        }
 
         IDiamondCut.FacetCut[] memory replaced = LibDiamondHelper.deployFacetsAndGetCuts(DIAMOND);
         bytes4[] memory stale = _staleSelectors(replaced);
@@ -416,7 +497,23 @@ contract OnReOfferUpgradeForkTest is Test {
                 facetAddress: address(0), action: IDiamondCut.FacetCutAction.Remove, functionSelectors: stale
             });
         }
-        IDiamondCut(DIAMOND).diamondCut(cut, address(0), "");
+
+        PrepareUpgraderMigrationCutHarness script = new PrepareUpgraderMigrationCutHarness();
+        script.configure(
+            EnvironmentScript.Environment({
+                chainId: block.chainid, diamond: DIAMOND, safe: SAFE, settlementAccount: address(0)
+            })
+        );
+        script.run(abi.encodeCall(IDiamondCut.diamondCut, (cut, address(0), bytes(""))), UPGRADE_SAFE, otherHolders);
+        assertEq(script.transactionCount(), 2, "Safe transactions other than the two CREATE2 deployments");
+    }
+
+    function _expectCutUnauthorized(address account) private {
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, account, UPGRADER_ROLE)
+        );
+        vm.prank(account);
+        IDiamondCut(DIAMOND).diamondCut(new IDiamondCut.FacetCut[](0), address(0), "");
     }
 
     /// @dev Application selectors on-chain that the new build no longer has, such as the old

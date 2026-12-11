@@ -6,6 +6,7 @@ import {IGetCCIPAdmin} from "@chainlink/contracts/src/v0.8/shared/interfaces/IGe
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {Test} from "forge-std/Test.sol";
 import {IManagedToken} from "../src/IManagedToken.sol";
 import {IBufferController} from "../src/IBufferController.sol";
@@ -40,6 +41,8 @@ contract ManagedTokenTest is Test {
         assertEq(token.getCCIPAdmin(), ccipAdmin);
         assertEq(token.killSwitchController(), address(killSwitch));
         assertTrue(token.hasRole(token.UPGRADER_ROLE(), admin));
+        assertEq(token.upgrader(), admin);
+        assertEq(token.pendingUpgrader(), address(0));
         assertTrue(token.supportsInterface(type(IBurnMintERC20).interfaceId));
         assertTrue(token.supportsInterface(type(IGetCCIPAdmin).interfaceId));
         assertTrue(token.supportsInterface(type(IManagedToken).interfaceId));
@@ -695,6 +698,219 @@ contract ManagedTokenTest is Test {
         vm.prank(minter);
         token.mint(user, 1);
         assertEq(token.balanceOf(user), 100e9 + 1);
+    }
+
+    function test_InitializeMakesTheAdminTheSingleUpgrader() public {
+        bytes32 upgraderRole = token.UPGRADER_ROLE();
+        vm.expectEmit(true, true, true, true);
+        emit IAccessControl.RoleGranted(upgraderRole, admin, address(this));
+        vm.expectEmit(true, true, false, false);
+        emit IManagedToken.UpgraderTransferred(address(0), admin);
+        ManagedToken fresh = _deployToken(9, admin, ccipAdmin, _singleAddress(minter), _singleAddress(burner));
+        assertEq(fresh.upgrader(), admin);
+        assertTrue(fresh.hasRole(upgraderRole, admin));
+        assertFalse(fresh.hasRole(upgraderRole, ccipAdmin));
+        assertFalse(fresh.hasRole(upgraderRole, address(this)));
+    }
+
+    function test_UpgraderIsSingletonAndTransfersWithTwoStepAcceptance() public {
+        bytes32 upgraderRole = token.UPGRADER_ROLE();
+        address timelock = makeAddr("timelock");
+        address replacement = makeAddr("replacement");
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, user, upgraderRole)
+        );
+        vm.prank(user);
+        token.beginUpgraderTransfer(user);
+        vm.expectRevert(IManagedToken.ZeroAddressError.selector);
+        vm.prank(admin);
+        token.beginUpgraderTransfer(address(0));
+        vm.expectRevert(IManagedToken.NoChangeError.selector);
+        vm.prank(admin);
+        token.beginUpgraderTransfer(admin);
+        vm.expectRevert(IManagedToken.NoChangeError.selector);
+        vm.prank(admin);
+        token.cancelUpgraderTransfer();
+        vm.expectRevert(abi.encodeWithSelector(IManagedToken.NotPendingUpgraderError.selector, timelock));
+        vm.prank(timelock);
+        token.acceptUpgraderTransfer();
+
+        vm.expectEmit(true, true, false, false, address(token));
+        emit IManagedToken.UpgraderTransferStarted(admin, timelock);
+        vm.prank(admin);
+        token.beginUpgraderTransfer(timelock);
+        assertEq(token.pendingUpgrader(), timelock);
+        assertFalse(token.hasRole(upgraderRole, timelock));
+        vm.expectRevert(IManagedToken.NoChangeError.selector);
+        vm.prank(admin);
+        token.beginUpgraderTransfer(timelock);
+
+        vm.expectEmit(true, true, false, false, address(token));
+        emit IManagedToken.UpgraderTransferCancelled(admin, timelock);
+        vm.expectEmit(true, true, false, false, address(token));
+        emit IManagedToken.UpgraderTransferStarted(admin, replacement);
+        vm.prank(admin);
+        token.beginUpgraderTransfer(replacement);
+        vm.expectRevert(abi.encodeWithSelector(IManagedToken.NotPendingUpgraderError.selector, timelock));
+        vm.prank(timelock);
+        token.acceptUpgraderTransfer();
+
+        vm.expectEmit(true, true, false, false, address(token));
+        emit IManagedToken.UpgraderTransferCancelled(admin, replacement);
+        vm.prank(admin);
+        token.cancelUpgraderTransfer();
+        assertEq(token.pendingUpgrader(), address(0));
+        vm.expectRevert(abi.encodeWithSelector(IManagedToken.NotPendingUpgraderError.selector, replacement));
+        vm.prank(replacement);
+        token.acceptUpgraderTransfer();
+
+        vm.prank(admin);
+        token.beginUpgraderTransfer(timelock);
+        vm.expectEmit(true, true, true, true, address(token));
+        emit IAccessControl.RoleRevoked(upgraderRole, admin, timelock);
+        vm.expectEmit(true, true, true, true, address(token));
+        emit IAccessControl.RoleGranted(upgraderRole, timelock, timelock);
+        vm.expectEmit(true, true, false, false, address(token));
+        emit IManagedToken.UpgraderTransferred(admin, timelock);
+        vm.prank(timelock);
+        token.acceptUpgraderTransfer();
+
+        assertEq(token.upgrader(), timelock);
+        assertEq(token.pendingUpgrader(), address(0));
+        assertTrue(token.hasRole(upgraderRole, timelock));
+        assertFalse(token.hasRole(upgraderRole, admin));
+        // The admin keeps DEFAULT_ADMIN_ROLE but has no say over the upgrader any more.
+        assertTrue(token.hasRole(token.DEFAULT_ADMIN_ROLE(), admin));
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, admin, upgraderRole)
+        );
+        vm.prank(admin);
+        token.beginUpgraderTransfer(admin);
+    }
+
+    function test_UpgraderRoleIsAnsweredFromTheSlotOnly() public {
+        bytes32 upgraderRole = token.UPGRADER_ROLE();
+        // An old role entry outside the slot, such as a migration can leave behind, counts for
+        // nothing: no role, no upgrade.
+        bytes32 accessControlStorage = 0x02dd7bc7dec4dceedda775e58dd541e08a116c6c53815c0bd028192f7b626800;
+        bytes32 userEntry = keccak256(abi.encode(user, keccak256(abi.encode(upgraderRole, accessControlStorage))));
+        vm.store(address(token), userEntry, bytes32(uint256(1)));
+        assertFalse(token.hasRole(upgraderRole, user));
+        address next = address(new ManagedToken());
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, user, upgraderRole)
+        );
+        vm.prank(user);
+        token.upgradeToAndCall(next, "");
+
+        // A pending nominee holds nothing until it accepts.
+        address nominee = makeAddr("nominee");
+        vm.prank(admin);
+        token.beginUpgraderTransfer(nominee);
+        assertFalse(token.hasRole(upgraderRole, nominee));
+        assertTrue(token.hasRole(upgraderRole, admin));
+    }
+
+    function test_TokenAdminCannotGrantRevokeOrRenounceTheUpgraderRole() public {
+        bytes32 upgraderRole = token.UPGRADER_ROLE();
+        vm.startPrank(admin);
+        vm.expectRevert(IManagedToken.UpgraderRoleManagedSeparatelyError.selector);
+        token.grantRole(upgraderRole, user);
+        vm.expectRevert(IManagedToken.UpgraderRoleManagedSeparatelyError.selector);
+        token.revokeRole(upgraderRole, admin);
+        vm.expectRevert(IManagedToken.UpgraderRoleManagedSeparatelyError.selector);
+        token.renounceRole(upgraderRole, admin);
+        // Other roles keep OpenZeppelin semantics.
+        bytes32 defaultAdminRole = token.DEFAULT_ADMIN_ROLE();
+        token.grantRole(defaultAdminRole, user);
+        vm.stopPrank();
+        assertTrue(token.hasRole(defaultAdminRole, user));
+        // A second admin cannot reach the upgrader role either.
+        vm.expectRevert(IManagedToken.UpgraderRoleManagedSeparatelyError.selector);
+        vm.prank(user);
+        token.grantRole(upgraderRole, user);
+        vm.prank(user);
+        token.revokeRole(defaultAdminRole, admin);
+        assertFalse(token.hasRole(defaultAdminRole, admin));
+        // Losing the admin role does not touch the upgrader.
+        assertEq(token.upgrader(), admin);
+        assertTrue(token.hasRole(upgraderRole, admin));
+        assertFalse(token.hasRole(upgraderRole, user));
+    }
+
+    function test_OnlyTheCurrentUpgraderUpgrades() public {
+        address timelock = makeAddr("timelock");
+        ManagedTokenV2 newImplementation = new ManagedTokenV2();
+        vm.prank(admin);
+        token.beginUpgraderTransfer(timelock);
+        // A pending upgrader cannot upgrade yet.
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessControl.AccessControlUnauthorizedAccount.selector, timelock, token.UPGRADER_ROLE()
+            )
+        );
+        vm.prank(timelock);
+        token.upgradeToAndCall(address(newImplementation), "");
+        vm.prank(timelock);
+        token.acceptUpgraderTransfer();
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessControl.AccessControlUnauthorizedAccount.selector, admin, token.UPGRADER_ROLE()
+            )
+        );
+        vm.prank(admin);
+        token.upgradeToAndCall(address(newImplementation), "");
+        vm.prank(timelock);
+        token.upgradeToAndCall(address(newImplementation), "");
+        assertEq(ManagedTokenV2(address(token)).version(), 2);
+        // The upgrader survives its own upgrade.
+        assertEq(token.upgrader(), timelock);
+    }
+
+    function test_MigrateUpgraderCannotRunOnANewProxyOrTheImplementation() public {
+        // A proxy initialized by this implementation already has its upgrader, even for the
+        // upgrader itself and even before any other call.
+        address[] memory none = new address[](0);
+        address[2] memory callers = [user, admin];
+        for (uint256 i; i < callers.length; ++i) {
+            vm.expectRevert(IManagedToken.NoChangeError.selector);
+            vm.prank(callers[i]);
+            token.migrateUpgrader(none);
+        }
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        ManagedToken(implementation).migrateUpgrader(none);
+        assertEq(token.upgrader(), admin);
+    }
+
+    /// @dev `_upgrader` and `_pendingUpgrader` are appended after `maxMintAmount`; every earlier
+    /// variable keeps its slot. Pins the layout `forge inspect ManagedToken storage-layout` shows.
+    function test_StorageLayoutIsAppendOnly() public {
+        RecordingBufferController controller = new RecordingBufferController();
+        address timelock = makeAddr("timelock");
+        vm.startPrank(admin);
+        token.setBufferController(address(controller));
+        token.setMintLimits(200e9, 10e9);
+        token.beginUpgraderTransfer(timelock);
+        vm.stopPrank();
+
+        assertEq(uint256(vm.load(address(token), bytes32(uint256(0)))), 1, "_minters length");
+        assertEq(uint256(vm.load(address(token), bytes32(uint256(2)))), 1, "_burners length");
+        assertEq(_slotAddress(4), ccipAdmin, "_ccipAdmin");
+        bytes32 slot5 = vm.load(address(token), bytes32(uint256(5)));
+        assertEq(address(uint160(uint256(slot5))), address(controller), "_bufferController");
+        assertEq(uint8(uint256(slot5) >> 160), 9, "_decimals");
+        assertEq(_slotAddress(6), address(killSwitch), "_killSwitchController");
+        assertEq(uint256(vm.load(address(token), bytes32(uint256(7)))), 200e9, "maxSupply");
+        assertEq(uint256(vm.load(address(token), bytes32(uint256(8)))), 10e9, "maxMintAmount");
+        assertEq(_slotAddress(9), admin, "_upgrader");
+        assertEq(_slotAddress(10), timelock, "_pendingUpgrader");
+        assertEq(uint256(vm.load(address(token), bytes32(uint256(11)))), 0, "nothing after _pendingUpgrader");
+    }
+
+    function _slotAddress(uint256 slot) private view returns (address) {
+        return address(uint160(uint256(vm.load(address(token), bytes32(slot)))));
     }
 
     function _deployToken(

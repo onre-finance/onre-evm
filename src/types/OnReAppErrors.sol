@@ -85,6 +85,8 @@ error UnauthorizedError(address sender);
 error UnsupportedRoleError(bytes32 role);
 error BossRoleManagedSeparatelyError();
 error NotPendingBossError(address account);
+error UpgraderRoleManagedSeparatelyError();
+error NotPendingUpgraderError(address account);
 error BothApproversFilledError();
 error ApproverAlreadyExistsError(address approver);
 error NotApproverError(address approver);

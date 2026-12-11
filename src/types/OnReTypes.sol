@@ -63,7 +63,7 @@ struct InitializeParams {
     address admin;
     /// @dev Initial WORKER_ROLE holder; can fulfill or administratively cancel requests.
     address worker;
-    /// @dev Initial UPGRADER_ROLE holder; can execute Diamond cuts.
+    /// @dev Initial single upgrader (sole UPGRADER_ROLE holder); can execute Diamond cuts.
     address upgrader;
     address[] approvers;
 }

@@ -209,3 +209,7 @@ event KillSwitchSet(bool isKilled);
 event BossTransferStarted(address indexed currentBoss, address indexed pendingBoss);
 event BossTransferCancelled(address indexed currentBoss, address indexed cancelledPendingBoss);
 event BossTransferred(address indexed previousBoss, address indexed newBoss);
+
+event UpgraderTransferStarted(address indexed currentUpgrader, address indexed pendingUpgrader);
+event UpgraderTransferCancelled(address indexed currentUpgrader, address indexed cancelledPendingUpgrader);
+event UpgraderTransferred(address indexed previousUpgrader, address indexed newUpgrader);

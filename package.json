@@ -15,6 +15,8 @@
     "deploy:mainnet_test:dry": "gemforge deploy mainnet_test --dry -v",
     "deploy:mainnet_live": "gemforge deploy mainnet_live",
     "deploy:mainnet_live:dry": "gemforge deploy mainnet_live --dry -v",
+    "deploy:mainnet_fork": "gemforge deploy mainnet_fork -c gemforge.fork.config.cjs",
+    "deploy:mainnet_fork:dry": "gemforge deploy mainnet_fork -c gemforge.fork.config.cjs --dry",
     "query:testnet": "gemforge query testnet",
     "query:mainnet_test": "gemforge query mainnet_test",
     "query:mainnet_live": "gemforge query mainnet_live",

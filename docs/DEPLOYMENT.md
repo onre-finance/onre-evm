@@ -85,13 +85,17 @@ native Ethereum [USDC](https://developers.circle.com/stablecoins/usdc-contract-a
 and [USDG](https://docs.paxos.com/guides/stablecoin/usdg/mainnet). They reference the
 same `onyc-usd` pricer, `nav-permissionless` quoter, `buy-fee` config, and `proceeds`
 vault. These references are independent per offer and can be changed separately.
-Both buys use `liquidityVault: "none"`; proceeds/fees are accounted per token.
+Both buys use `liquidityVault: "none"`; proceeds/fees are accounted per token. The
+live USDG buys differ from this config: see "Ethereum mainnet: detach first" below.
 
 Production also defines `onyc-to-usdg-prop`: a permissionless `managedToAsset`
 offer referencing `onyc-usd`, its own `usdg-prop-amm` quoter, a new `usdg-prop-fee`
 config at 30 bps, a new `usdg-prop-proceeds` vault, and `usdg-liquidity`. The fee is
-charged in ONyc. The liquidity vault has refill target zero, so it must be funded
-explicitly; no automatic refill is configured. The Prop AMM parameters are the
+charged in ONyc. The config gives the liquidity vault refill target zero, but on
+mainnet the admin Safe set it to 3000 bps on 2026-12-22 and attached the vault to
+both USDG buys, which refill it until they are detached. Setup does not change an
+existing vault: it stops with `Existing vault differs from config` until the config
+has the live refill target. The Prop AMM parameters are the
 values from the existing sell script: 300-second epochs, curve exponent 19000,
 cadence threshold 20, cadence wave 2000, wall sensitivity 20000, and peg haircut
 3650. Sell input is burned after its fee, USDG is paid from liquidity, and sell
@@ -155,9 +159,9 @@ directly after it:
    `migrateOfferConfigs` call, both to the Diamond. `diamondCut` requires
    `UPGRADER_ROLE` and `migrateOfferConfigs` requires `DEFAULT_ADMIN_ROLE` (the
    boss), so a single Safe sending both must hold both roles. If the roles are held
-   by different Safes, the two calls cannot be one batch; then execute the cut and
-   the migration back to back and accept that a legacy Worker offer is untradeable
-   in between (see below).
+   by different Safes, as on Ethereum mainnet, the two calls cannot be one batch;
+   then execute the cut and the migration back to back and accept that a legacy
+   Worker offer is untradeable in between (see below).
 4. After the batch, run the script again: it now simulates the call, verifies every
    included offer's stored instance ID, and prepares a call that migrates nothing,
    which confirms the migration is complete.
@@ -239,12 +243,22 @@ liquidity vault for refills would instead pay its output from that vault's
 managed-token inventory and, with none, revert every trade. Therefore:
 
 - Before the cut, read every deployed buy offer on chain and check that its
-  liquidity vault is zero. For any that is not, add one call to the cut's Safe
-  batch, after `diamondCut`:
-  `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, 0, oldVault, 0)`
-  with its current quoter, fee config and proceeds vault. It clears the source and
-  makes the old vault the destination. Ethereum mainnet has no such offer; the fork
-  rehearsal asserts it.
+  liquidity vault is zero. On Ethereum mainnet both USDG buys have one, and the
+  roles are held by different Safes: follow "Ethereum mainnet: detach first" below
+  instead of the next step.
+- On a deployment where one Safe holds both `UPGRADER_ROLE` and
+  `DEFAULT_ADMIN_ROLE`, add these calls to the cut's Safe batch, after `diamondCut`:
+  1. For each such buy,
+     `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, 0, oldVault, 0)`
+     with its current quoter, fee config and proceeds vault. It clears the source
+     and makes the old vault the destination.
+  2. Once per vault, `setLiquidityVaultSettings(oldVault, refillShareBps, 0)`. The
+     refill share is new and reads zero after the cut, so without this call the buys
+     refill nothing. A share of 10,000 keeps the behaviour from before the cut: the
+     whole net input goes to the vault until it reaches its refill target. The last
+     argument is the hard-wall target, which also reads zero after the cut.
+
+  If different Safes hold the roles, detach first, as on mainnet.
 - Discard and rebuild every Safe transaction prepared before the cut that calls
   `updateOfferConfigReferences` or `makeOfferConfig`. Both selectors change, and a
   call with an old selector finds no facet and reverts:
@@ -255,11 +269,101 @@ managed-token inventory and, with none, revert every trade. Therefore:
   `0x1dc58eb8` to `0x58fd8082`. (The custody change alone had `0xcf205f63` and
   `0xae7cfefa`; those are gone as well.)
 
-`test/fork/OnReOfferUpgradeFork.t.sol` rehearses both steps against the live
-mainnet Diamond when `ETH_MAINNET_RPC_URL` is set, and checks that the live offers
-return the same views, previews, trade outputs and managed-token supply afterwards,
-and that a trade writes the same values into the existing fields of its Prop AMM
-tracker.
+`test/fork/OnReOfferUpgradeFork.t.sol` rehearses the cut and the migration against
+the live mainnet Diamond when `ETH_MAINNET_RPC_URL` is set. It first detaches the
+liquidity vault of every live buy that has one, and checks that this changes neither
+the buy's preview nor its other config fields. It then checks that the live offers
+return the same views, previews, trade outputs and managed-token supply after the
+cut and the migration, and that a trade writes the same values into the existing
+fields of its Prop AMM tracker.
+
+### Ethereum mainnet: detach first
+
+This is required before the mainnet cut. On 2026-12-22 the admin Safe attached the
+USDG liquidity vault to both USDG buys. The cut would read it as their source, and
+it holds no ONyc, so both buys would revert with `InsufficientLiquidityError`. The
+cut and a fix cannot share one batch, because different Safes hold the roles:
+
+| Safe | Role | Signs |
+| --- | --- | --- |
+| Admin Safe `0xbD590530dC8AD7427a526Bd071e4f3B6047B605E` | `DEFAULT_ADMIN_ROLE` | detach, migration, optional re-attach |
+| Upgrade Safe `0x7EF04d8026b553D7AB16C6D4f91878F5345E142b` | `UPGRADER_ROLE` | `diamondCut` |
+
+The two buys and the vault:
+
+| Name | ID |
+| --- | --- |
+| USDG buy, permissionless | `0x97e2af726c8996c5cf593102de2f73798fe2edb30b4cb1c120e29446fc1b35cc` |
+| USDG buy, permissioned | `0x184caed4d6251f59618154e7487b9b7ef8963db565f09bff5fbbf022628640ef` |
+| USDG liquidity vault | `0xdf16b28be09ffd03d1657a374870c93cde7176c4f2bbc6893983a647bfbb464b` |
+
+1. **Detach (admin Safe).** Send one batch of two calls to the Diamond, one per buy,
+   with the function that is live before the cut (five arguments, selector
+   `0x937e47d8`):
+   `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, 0)`.
+   The last argument is the liquidity vault. The call writes all four references, so
+   copy `quoterId`, `feeConfigId` and `proceedsVaultId` from `getOfferConfig` of the
+   same buy just before building the batch. The two buys have different quoters.
+   Encode it by this signature, not from this version's ABI, whose function has seven
+   arguments and does not exist before the cut.
+2. **Verify the detach.** Before the cut `getOfferConfig(bytes32)` returns twelve
+   words. For both buys, `liquidityVaultId` (the seventh) must be zero and every
+   other word unchanged:
+
+   ```bash
+   cast call 0xf199FC4f70a020745c41aa452A0dc43DB9a2ca2D "getOfferConfig(bytes32)((address,uint8,uint8,bytes32,bytes32,bytes32,bytes32,address,uint8,uint8,bool,bool))" <offerId> --rpc-url "$ETH_MAINNET_RPC_URL"
+   ```
+
+   `previewExecution` of each buy still returns an output. The ONyc→USDG sell keeps
+   its liquidity vault: do not detach it.
+3. **Pass the gate.** After the detach has executed, and again just before the cut,
+   run the fork test against the latest block:
+
+   ```bash
+   ETH_MAINNET_RPC_URL=<rpc> forge test --match-contract OnReOfferUpgradeForkTest -vv
+   ```
+
+   All four tests must pass, none skipped. The test detaches any buy that still has a
+   vault, so a pass alone does not prove that step 1 executed: the output must contain
+   no `detached the liquidity vault of live buy` line. Do not cut otherwise.
+4. **Cut (upgrade Safe).** Execute `diamondCut`. Do not attach a liquidity vault to a
+   buy between the detach and the cut. If the cut runs first by mistake, both USDG
+   buys revert and the detach call no longer exists; the admin Safe then repairs each
+   buy with
+   `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, 0, 0, 0)`.
+5. **Migrate (admin Safe).** Execute `migrateOfferConfigs` directly after the cut, as
+   described above.
+6. **Verify the upgrade.** `getOfferConfig` now returns eighteen words. For both buys
+   `sourceVaultId`, `destinationVaultId` and `haircutVaultId` must be zero, and
+   `previewExecution` must return an output. `instanceId` must be 1 for the
+   permissionless buy and 0 for the permissioned one.
+
+The buys mint the same output for the same input throughout. What stops at step 1 is
+the refill: their whole net input goes to the proceeds vault, and buys no longer top
+up the vault that pays the ONyc→USDG sell. Each sell then lowers its balance, a lower
+balance can raise the sell's haircut, and a sell larger than the balance reverts with
+`InsufficientLiquidityError`. Watch `configurableVaultBalance(vaultId, USDG)` and top
+the vault up with `depositConfigurableVault(vaultId, USDG, amount)` when needed. The
+vault's refill target stays set: it no longer causes refills, but the sell's price
+still uses it.
+
+**Optional, any time after step 6: refill from buys again.** The upgrade does not
+need this. The admin Safe sends one batch to the Diamond:
+
+1. For each USDG buy,
+   `updateOfferConfigReferences(offerConfigId, quoterId, feeConfigId, proceedsVaultId, 0, vaultId, 0)`,
+   the new seven-argument function, with the buy's current references. The vault is
+   the destination, the sixth argument; never pass it as the source, the fifth.
+2. `setLiquidityVaultSettings(vaultId, refillShareBps, hardWallTargetBps)`. The share
+   reads zero after the cut, and buys refill nothing while it is zero; 10,000
+   restores the refill from before the detach. The call sets both values, so pass the
+   vault's current `hardWallTargetBps` (zero after the cut) to leave the sell's price
+   unchanged.
+
+Verify that `getOfferConfig` shows a zero `sourceVaultId` and the vault as
+`destinationVaultId` for both buys, and that `getConfigurableVault(vaultId)` shows the
+chosen `refillShareBps`. With a nonzero share, a USDG buy then raises
+`configurableVaultBalance(vaultId, USDG)` while the vault is below its target.
 
 ### Prop AMM sells and the Haircut vault
 
@@ -298,7 +402,9 @@ Haircut vault: it disables an enabled offer whose config entry says
 `"enabled": false` (the committed `ethereum-mainnet-live.json` says so for all
 three offers), and it replaces any reference that differs from the config. Before
 running it, make the config match the live state (enabled flags, quoters, fee
-configs and vaults), and check every call it proposes, not only the two above.
+configs and vaults), and check every call it proposes, not only the two above. The
+committed config's refill target of zero for `usdg-liquidity` differs from the live
+3000 bps, so setup stops on it until the config is updated.
 
 A Haircut vault is withdrawn only by an account with `DEFAULT_ADMIN_ROLE` (the
 admin Safe), to its configured destination, with `withdrawConfigurableVault` or

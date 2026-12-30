@@ -24,11 +24,25 @@ import {
 import {OnReIds} from "../../src/libraries/OnReIds.sol";
 import {OnReMath} from "../../src/libraries/OnReMath.sol";
 
+/// @dev The reference update live before the cut, selector `0x937e47d8`. The cut replaces it with a
+/// seven-argument function, so `IDiamondProxy` no longer has it.
+interface ILegacyOfferReferences {
+    function updateOfferConfigReferences(
+        bytes32 offerConfigId,
+        bytes32 quoterId,
+        bytes32 feeConfigId,
+        bytes32 proceedsVaultId,
+        bytes32 liquidityVaultId
+    ) external;
+}
+
 /// @notice Rehearses the offer identity upgrade against the live Ethereum mainnet Diamond.
 /// @dev Runs only when ETH_MAINNET_RPC_URL is set:
 /// `ETH_MAINNET_RPC_URL=<rpc> forge test --match-contract OnReOfferUpgradeForkTest -vv`.
 /// The cut is built the way Gemforge builds it: every application facet is redeployed, existing
 /// selectors are replaced, new ones added, and selectors that no longer exist removed.
+/// Before the cut, the admin Safe detaches the liquidity vault of every live buy that has one, the
+/// "detach first" step in DEPLOYMENT.md.
 contract OnReOfferUpgradeForkTest is Test {
     address private constant DIAMOND = 0xf199FC4f70a020745c41aa452A0dc43DB9a2ca2D;
     address private constant SAFE = 0xbD590530dC8AD7427a526Bd071e4f3B6047B605E;
@@ -102,8 +116,17 @@ contract OnReOfferUpgradeForkTest is Test {
         for (uint256 i; i < ids.length; ++i) {
             // Before the cut `getOfferConfig` still returns the legacy twelve-word view.
             assertEq(_offerConfigLength(ids[i]), 12 * 32, "pre-cut getOfferConfig shape");
-            // The old liquidity vault slot becomes the source vault. A buy that named one would
-            // start paying from that vault's managed inventory instead of minting, so none may.
+            if (!_offerView(ids[i]).enabled) {
+                vm.prank(SAFE);
+                app.setOfferConfigEnabled(ids[i], true);
+            }
+        }
+
+        _detachLiquidityVaultsFromBuys(ids);
+        for (uint256 i; i < ids.length; ++i) {
+            // The old liquidity vault slot becomes the source vault. A buy that still named one at the
+            // cut would start paying from that vault's managed inventory instead of minting, so after
+            // the detach step none may.
             LegacyOfferConfigView memory legacy = _offerView(ids[i]);
             if (legacy.direction == uint8(OfferDirection.AssetToManaged)) {
                 assertEq(legacy.liquidityVaultId, bytes32(0), "live buy has a liquidity vault");
@@ -119,12 +142,9 @@ contract OnReOfferUpgradeForkTest is Test {
             } else {
                 assertTrue(legacy.liquidityVaultId != bytes32(0), "live sell has no liquidity vault");
             }
-            if (!legacy.enabled) {
-                vm.prank(SAFE);
-                app.setOfferConfigEnabled(ids[i], true);
-            }
         }
 
+        // Taken after the detach step, so the comparisons below show the cut's effect alone.
         Observation[] memory beforeUpgrade = _observe(ids);
         for (uint256 i; i < ids.length; ++i) {
             // Visible with -vv: whether the comparison covers a settled trade or a matching revert.
@@ -175,6 +195,38 @@ contract OnReOfferUpgradeForkTest is Test {
         _assertCanonicalPricer(ids, canonicalPricerId, pricerBefore);
         vm.prank(SAFE);
         assertEq(app.migrateOfferConfigs(ids), 0);
+    }
+
+    /// @dev The Safe step DEPLOYMENT.md requires before the cut: clear the liquidity vault of every buy
+    /// that has one, with the function live before the cut, and keep every other reference. Does
+    /// nothing when no buy has one, as before the vault was attached or once the step has executed.
+    function _detachLiquidityVaultsFromBuys(bytes32[] memory ids) private {
+        for (uint256 i; i < ids.length; ++i) {
+            LegacyOfferConfigView memory offer = _offerView(ids[i]);
+            if (offer.direction != uint8(OfferDirection.AssetToManaged) || offer.liquidityVaultId == bytes32(0)) {
+                continue;
+            }
+            // Visible with -vv: the buys the Safe must detach before the cut.
+            emit log_named_bytes32("detached the liquidity vault of live buy", ids[i]);
+            bytes memory previewCall =
+                abi.encodeCall(IDiamondProxy.previewExecution, (ids[i], 1_000 * 10 ** offer.tokenInDecimals));
+            (bool ok, bytes memory previewBefore) = DIAMOND.staticcall(previewCall);
+            assertTrue(ok, "live buy does not preview before the detach");
+
+            vm.prank(SAFE);
+            ILegacyOfferReferences(DIAMOND)
+                .updateOfferConfigReferences(
+                    ids[i], offer.quoterId, offer.feeConfigId, offer.proceedsVaultId, bytes32(0)
+                );
+
+            bytes memory previewAfter;
+            (ok, previewAfter) = DIAMOND.staticcall(previewCall);
+            assertTrue(ok, "live buy does not preview after the detach");
+            assertEq(previewAfter, previewBefore, "detach changed previewExecution");
+            // All twelve words: the liquidity vault reads zero and the others are unchanged.
+            offer.liquidityVaultId = bytes32(0);
+            assertEq(abi.encode(_offerView(ids[i])), abi.encode(offer), "detach changed more than the liquidity vault");
+        }
     }
 
     /// @dev Live offers have no Pricer selected, so after the upgrade they still price from ONyc's

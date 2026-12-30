@@ -24,7 +24,8 @@ import {
     ConfigurableVaultNotFoundError,
     HaircutVaultRequiredError,
     InvalidFlowQuoterError,
-    InvalidOfferDirectionError
+    InvalidOfferDirectionError,
+    LiquidityVaultRequiredError
 } from "../src/types/OnReAppErrors.sol";
 import {
     ConfigurableVault,
@@ -791,10 +792,25 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                 )
             );
         config.offers[0].quoter = "prop-usdc";
+        // A Prop AMM buy prices its curve against its destination, so it must name one.
+        setupScript.configure(environment, config);
+        vm.expectRevert(abi.encodeWithSelector(LiquidityVaultRequiredError.selector, _offer(address(usdc))));
+        setupScript.run();
+        config.offers[0].destinationVault = "liquidity";
+        config.vaults
+            .push(
+                OfferConfiguration.VaultDefinition(
+                    "liquidity", ConfigurableVaultKind.Liquidity, 0, address(this), 0, 0, 0, address(0)
+                )
+            );
         setupScript.configure(environment, config);
         setupScript.run();
         bytes32 quoterId = OnReIds._quoterId(QuoterKind.PropAmm, 0);
         assertEq(app.getOfferConfig(_offer(address(usdc))).quoterId, quoterId);
+        assertEq(
+            app.getOfferConfig(_offer(address(usdc))).destinationVaultId,
+            OnReIds._configurableVaultId(ConfigurableVaultKind.Liquidity, 0)
+        );
         assertEq(app.getPropAmmState(quoterId).assetToken, address(usdc));
         assertGt(setupScript.transactionCount(), 0);
         setupScript.run();

@@ -257,7 +257,9 @@ managed-token inventory and, with none, revert every trade. Therefore:
 
 `test/fork/OnReOfferUpgradeFork.t.sol` rehearses both steps against the live
 mainnet Diamond when `ETH_MAINNET_RPC_URL` is set, and checks that the live offers
-return the same views, previews, trade outputs and managed-token supply afterwards.
+return the same views, previews, trade outputs and managed-token supply afterwards,
+and that a trade writes the same values into the existing fields of its Prop AMM
+tracker.
 
 ### Prop AMM sells and the Haircut vault
 
@@ -301,6 +303,42 @@ configs and vaults), and check every call it proposes, not only the two above.
 A Haircut vault is withdrawn only by an account with `DEFAULT_ADMIN_ROLE` (the
 admin Safe), to its configured destination, with `withdrawConfigurableVault` or
 `withdrawAllConfigurableVault(haircutVaultId, managedToken)`.
+
+### Prop AMM buys on the curve
+
+After the cut a Prop AMM prices buys on its curve too, against the asset balance
+of the buy's destination vault (see "Prop AMM pricing" in `OFFER_ARCHITECTURE.md`).
+A Prop AMM buy must therefore name a destination: `makeOfferConfig` and
+`updateOfferConfigReferences` revert with `LiquidityVaultRequiredError` for one
+without it, so a setup config with a `propAmm` buy must give it a
+`destinationVault` and fund that vault with the asset before the buy can trade.
+Sells are priced exactly as before.
+
+Before the cut, on every deployment, list the Prop AMM buy offers (`AssetToManaged`
+offers whose quoter has kind `PropAmm`) and check each one's destination vault:
+
+- A buy with a destination switches to curve pricing at the cut. Fund that
+  destination with the asset before the cut: while it is empty the buy reverts
+  with `InsufficientLiquidityError`.
+- A buy without a destination keeps its NAV quote and its effect on sell pressure
+  until the Safe gives it one. The first `updateOfferConfigReferences` call on such
+  an offer must attach a destination, even when it only changes another reference
+  such as the proceeds vault or the fee config; it reverts with
+  `LiquidityVaultRequiredError` otherwise. Attaching the destination switches the
+  buy to curve pricing.
+
+Mainnet has no Prop AMM buy: its live offers are four NAV buys and one Prop AMM
+sell. The fork rehearsal asserts that no live Prop AMM buy has a destination
+before the cut, logs any live one without a destination, and compares its results
+across the cut.
+
+Each Prop AMM tracker gains two fields, appended to its stored struct: the buy
+count packs into the free bytes after `assetToken` and the previous net buys take
+a new slot, so live trackers read zero in both and need no migration.
+`getPropAmmState(bytes32)` keeps its selector, `0xfb955a85`, and returns two more
+trailing words, `currentBuyTradeCount` and `previousNetBuyValueStable`: fifteen
+words instead of thirteen. Decoders of the old shape that check the return length
+must be updated. No event, error or other selector changes.
 
 The same cut adds `setFeeConfigTokenDecimals`. Existing fee configs read
 `tokenDecimals == 0` (unbound) and keep serving every offer that uses them, so no

@@ -108,7 +108,7 @@ struct PropAmmConfig {
 }
 
 /// @dev Stored per quoter ID. Values are in asset base units. Existing states must keep their slot
-/// layout: only append new fields after `assetToken`.
+/// layout: only append new fields at the end.
 struct PropAmmState {
     uint256 currentSellValueStable;
     uint256 currentBuyValueStable;
@@ -124,6 +124,11 @@ struct PropAmmState {
     /// @dev Net buys of the previous epoch, decaying like `previousNetSellValueStable`. Appended in
     /// a new slot, so states stored before it read zero.
     uint256 previousNetBuyValueStable;
+    /// @dev Utilization the cadence wave of each direction starts from once that direction's trade
+    /// count has reached `cadenceThreshold`, ramped below it. Scale 10,000 (10,000 = utilization 1.0,
+    /// the maximum); a utilization, not basis points of haircut. Zero disables the shift. Appended in
+    /// a new slot, so states stored before it read zero.
+    uint32 cadenceU0MaxScaled;
 }
 
 struct FeeConfig {

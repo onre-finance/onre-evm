@@ -9,11 +9,12 @@ import {
     InvalidQuoterKindError,
     InvalidTokenError,
     NoChangeError,
+    PropAmmConfigurationRequiredError,
     QuoterAlreadyExistsError,
     UnsupportedQuoterKindError,
     ZeroAddressError
 } from "../types/OnReAppErrors.sol";
-import {PropAmmConfigured, QuoterCreated, QuoterEnabledSet} from "../types/OnReAppEvents.sol";
+import {PropAmmCadenceU0MaxSet, PropAmmConfigured, QuoterCreated, QuoterEnabledSet} from "../types/OnReAppEvents.sol";
 import {
     OfferConfig,
     OfferDirection,
@@ -60,6 +61,7 @@ library LibOnReQuoter {
 
         LibOnRePropAmm._validateConfig(config);
         PropAmmState storage state = LibOnReStorage._appStorage().propAmmStates[quoterId];
+        LibOnRePropAmm._validateCadenceStartShift(config.cadenceWaveScaled, state.cadenceU0MaxScaled);
         if (state.assetToken == address(0) && state.managedToken == address(0)) {
             if (assetToken == address(0) || managedToken == address(0)) revert ZeroAddressError();
             if (assetToken == managedToken) revert InvalidTokenError();
@@ -77,6 +79,24 @@ library LibOnReQuoter {
 
         state.config = config;
         _emitPropAmmConfigured(quoterId, state);
+    }
+
+    /// @dev Sets the cadence start shift of both directions; the config, bound pair and accumulated
+    /// pressure are kept.
+    function _setPropAmmCadenceU0Max(bytes32 quoterId, uint32 cadenceU0MaxScaled) internal {
+        LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
+        Quoter storage quoter = LibOnReValidation._requireQuoter(quoterId);
+        if (quoter.kind != QuoterKind.PropAmm) {
+            revert InvalidQuoterKindError(quoterId, uint8(QuoterKind.PropAmm), uint8(quoter.kind));
+        }
+
+        PropAmmState storage state = LibOnReStorage._appStorage().propAmmStates[quoterId];
+        if (state.assetToken == address(0)) revert PropAmmConfigurationRequiredError();
+        LibOnRePropAmm._validateCadenceStartShift(state.config.cadenceWaveScaled, cadenceU0MaxScaled);
+        uint32 previous = state.cadenceU0MaxScaled;
+        if (previous == cadenceU0MaxScaled) revert NoChangeError();
+        state.cadenceU0MaxScaled = cadenceU0MaxScaled;
+        emit PropAmmCadenceU0MaxSet(quoterId, previous, cadenceU0MaxScaled);
     }
 
     function _setQuoterEnabled(bytes32 quoterId, bool enabled) internal {

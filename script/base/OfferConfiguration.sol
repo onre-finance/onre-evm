@@ -33,6 +33,8 @@ abstract contract OfferConfiguration is OnReOps {
         address managedToken;
         address assetToken;
         PropAmmConfig propAmm;
+        // Prop AMM quoters only; optional in the config, zero (no cadence start shift) when absent.
+        uint32 cadenceU0MaxScaled;
     }
 
     struct VaultDefinition {
@@ -138,6 +140,12 @@ abstract contract OfferConfiguration is OnReOps {
                     wallSensitivityScaled: _u32(json, string.concat(p, ".config.wallSensitivityScaled")),
                     curvePegHaircutBps: _u16(json, string.concat(p, ".config.curvePegHaircutBps"))
                 });
+                require(
+                    !vm.keyExistsJson(json, string.concat(p, ".config.cadenceU0MaxScaled")),
+                    "Set cadenceU0MaxScaled next to the Prop AMM config, not inside it"
+                );
+                string memory u0MaxKey = string.concat(p, ".cadenceU0MaxScaled");
+                if (vm.keyExistsJson(json, u0MaxKey)) q.cadenceU0MaxScaled = _u32(json, u0MaxKey);
             }
             config.quoters[i] = q;
         }

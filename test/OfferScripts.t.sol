@@ -283,7 +283,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     0,
                     address(0),
                     address(0),
-                    PropAmmConfig(0, 0, 0, 0, 0, 0)
+                    PropAmmConfig(0, 0, 0, 0, 0, 0),
+                    0
                 )
             );
         config.vaults
@@ -710,7 +711,13 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         config.quoters
             .push(
                 OfferConfiguration.QuoterDefinition(
-                    "usdg-nav", QuoterKind.NavPermissionless, 1, address(0), address(0), PropAmmConfig(0, 0, 0, 0, 0, 0)
+                    "usdg-nav",
+                    QuoterKind.NavPermissionless,
+                    1,
+                    address(0),
+                    address(0),
+                    PropAmmConfig(0, 0, 0, 0, 0, 0),
+                    0
                 )
             );
         config.vaults
@@ -788,7 +795,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     0,
                     address(managed),
                     address(usdc),
-                    PropAmmConfig(300, 19000, 20, 2000, 20000, 3650)
+                    PropAmmConfig(300, 19000, 20, 2000, 20000, 3650),
+                    0
                 )
             );
         config.offers[0].quoter = "prop-usdc";
@@ -968,6 +976,63 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         assertEq(vault.hardWallTargetBps, 500);
         setupScript.run();
         assertEq(setupScript.transactionCount(), 0);
+    }
+
+    function test_SetupAppliesTheCadenceStartShiftToANewPropAmmAndRerunDoesNothing() public {
+        _addUsdGPropAmmSell("haircut");
+        config.quoters[config.quoters.length - 1].cadenceU0MaxScaled = 1_000;
+        setupScript.configure(environment, config);
+        setupScript.run();
+        assertEq(app.getPropAmmState(OnReIds._quoterId(QuoterKind.PropAmm, 0)).cadenceU0MaxScaled, 1_000);
+        setupScript.run();
+        assertEq(setupScript.transactionCount(), 0);
+    }
+
+    function test_ExistingCadenceStartShiftMismatchIsNotSilentlyChanged() public {
+        _addUsdGPropAmmSell("haircut");
+        setupScript.configure(environment, config);
+        setupScript.run();
+        bytes32 quoterId = OnReIds._quoterId(QuoterKind.PropAmm, 0);
+        assertEq(app.getPropAmmState(quoterId).cadenceU0MaxScaled, 0);
+        config.quoters[config.quoters.length - 1].cadenceU0MaxScaled = 1_000;
+        setupScript.configure(environment, config);
+        vm.expectRevert("Existing Prop AMM config differs");
+        setupScript.run();
+    }
+
+    function test_ParserReadsTheOptionalCadenceStartShift() public {
+        OfferConfigurationHarness reader = new OfferConfigurationHarness();
+        string memory head =
+            '{"pricers":{},"vaults":{},"feeConfigs":{},"offers":{},"quoters":{"a":{"kind":"propAmm","instanceId":0,"managedToken":"0x0000000000000000000000000000000000000001","assetToken":"0x0000000000000000000000000000000000000002","config":{"epochDurationSeconds":300,"curveExponentScaled":19000,"cadenceThreshold":20,"cadenceWaveScaled":2000,"wallSensitivityScaled":20000,"curvePegHaircutBps":3650}';
+        assertEq(reader.parse(string.concat(head, "}}}")).quoters[0].cadenceU0MaxScaled, 0);
+        assertEq(
+            reader.parse(string.concat(head, ',"cadenceU0MaxScaled":1000}}}')).quoters[0].cadenceU0MaxScaled, 1_000
+        );
+    }
+
+    /// @dev Inside `config` the value would otherwise be ignored and the shift stay off.
+    function test_ParserRejectsACadenceStartShiftInsideThePropAmmConfig() public {
+        OfferConfigurationHarness reader = new OfferConfigurationHarness();
+        vm.expectRevert("Set cadenceU0MaxScaled next to the Prop AMM config, not inside it");
+        reader.parse(
+            '{"pricers":{},"vaults":{},"feeConfigs":{},"offers":{},"quoters":{"a":{"kind":"propAmm","instanceId":0,"managedToken":"0x0000000000000000000000000000000000000001","assetToken":"0x0000000000000000000000000000000000000002","config":{"epochDurationSeconds":300,"curveExponentScaled":19000,"cadenceThreshold":20,"cadenceWaveScaled":2000,"wallSensitivityScaled":20000,"curvePegHaircutBps":3650,"cadenceU0MaxScaled":1000}}}}'
+        );
+    }
+
+    /// @dev The committed deployments keep today's pricing: no config turns the start shift on.
+    function test_CommittedConfigsLeaveTheCadenceStartShiftOff() public {
+        OfferConfigurationHarness reader = new OfferConfigurationHarness();
+        string[3] memory files = [
+            "script/config/ethereum-mainnet-live.json",
+            "script/config/ethereum-mainnet-test.json",
+            "script/config/base-sepolia.json"
+        ];
+        for (uint256 f; f < files.length; ++f) {
+            OfferConfiguration.Configuration memory parsed = reader.parse(vm.readFile(files[f]));
+            for (uint256 i; i < parsed.quoters.length; ++i) {
+                assertEq(parsed.quoters[i].cadenceU0MaxScaled, 0);
+            }
+        }
     }
 
     function test_ExistingLiquidityVaultSettingsMismatchIsNotSilentlyChanged() public {
@@ -1334,7 +1399,8 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
                     0,
                     address(managed),
                     address(usdg),
-                    PropAmmConfig(300, 19000, 20, 2000, 20000, 3650)
+                    PropAmmConfig(300, 19000, 20, 2000, 20000, 3650),
+                    0
                 )
             );
         config.vaults
@@ -1773,7 +1839,7 @@ contract OfferScriptsTest is Test, OnReDiamondTestHelper {
         config.quoters
             .push(
                 OfferConfiguration.QuoterDefinition(
-                    "nav", QuoterKind.Nav, 0, address(0), address(0), PropAmmConfig(0, 0, 0, 0, 0, 0)
+                    "nav", QuoterKind.Nav, 0, address(0), address(0), PropAmmConfig(0, 0, 0, 0, 0, 0), 0
                 )
             );
     }

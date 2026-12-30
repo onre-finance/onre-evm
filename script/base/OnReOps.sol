@@ -44,6 +44,13 @@ abstract contract OnReOps is SafeScript {
         );
     }
 
+    function _setPropAmmCadenceU0Max(bytes32 quoterId, uint32 cadenceU0MaxScaled) internal {
+        _diamondCall(
+            "setPropAmmCadenceU0Max",
+            abi.encodeCall(IDiamondProxy.setPropAmmCadenceU0Max, (quoterId, cadenceU0MaxScaled))
+        );
+    }
+
     function _createConfigurableVault(
         ConfigurableVaultKind kind,
         uint64 instanceId,

@@ -15,6 +15,10 @@ contract OnReQuoterFacet {
         LibOnReQuoter._configurePropAmm(quoterId, assetToken, managedToken, config);
     }
 
+    function setPropAmmCadenceU0Max(bytes32 quoterId, uint32 cadenceU0MaxScaled) external {
+        LibOnReQuoter._setPropAmmCadenceU0Max(quoterId, cadenceU0MaxScaled);
+    }
+
     function setQuoterEnabled(bytes32 quoterId, bool enabled) external {
         LibOnReQuoter._setQuoterEnabled(quoterId, enabled);
     }

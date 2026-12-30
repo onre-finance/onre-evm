@@ -53,7 +53,8 @@ The internal libraries follow the same responsibility boundaries:
 - `LibOnReOfferConfig` owns pair-and-instance configuration and reference
   validation.
 - `LibOnRePropAmm` owns proprietary automated market maker (Prop AMM) configuration
-  validation, rolling buy/sell pressure, and dynamic-wall orchestration.
+  and cadence-start-shift validation, rolling buy/sell pressure, and dynamic-wall
+  orchestration.
 - `LibOnRePropAmmMath` owns the pure fixed-point curve and cadence formulas that
   must remain numerically aligned with the Solana implementation.
 - `LibOnReApproval` owns EIP-712 approval verification.

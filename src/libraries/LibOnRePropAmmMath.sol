@@ -43,6 +43,25 @@ library LibOnRePropAmmMath {
         return target < HARD_WALL_SCALE ? target : HARD_WALL_SCALE;
     }
 
+    /// @dev Utilization the cadence wave starts from: the maximum shift times the wave's own ramp, both
+    /// at `CADENCE_WAVE_SCALE`. Exact, since `HARD_WALL_SCALE` is a multiple of the squared scale.
+    function _cadenceStartShiftScaled(uint256 u0MaxScaled, uint256 rampScaled) internal pure returns (uint256) {
+        return u0MaxScaled * rampScaled * HARD_WALL_SCALE / (CADENCE_WAVE_SCALE * CADENCE_WAVE_SCALE);
+    }
+
+    /// @dev The cadence target at utilization `u0 + (1 - u0) * utilization`, with the utilization capped
+    /// at 100%. A zero shift is exactly the unshifted target. `startShift` is at most `HARD_WALL_SCALE`.
+    function _cadenceWaveTargetHaircutShiftedScaled(uint256 utilization, uint256 waveYScaled, uint256 startShift)
+        internal
+        pure
+        returns (uint256)
+    {
+        if (startShift == 0) return _cadenceWaveTargetHaircutScaled(utilization, waveYScaled);
+        uint256 normalized = utilization < HARD_WALL_SCALE ? utilization : HARD_WALL_SCALE;
+        uint256 shifted = startShift + Math.mulDiv(HARD_WALL_SCALE - startShift, normalized, HARD_WALL_SCALE);
+        return _cadenceWaveTargetHaircutScaled(shifted, waveYScaled);
+    }
+
     function _utilizationPowerScaled(uint256 utilization, uint32 exponentScaled) internal pure returns (uint256) {
         if (utilization == 0) return 0;
         if (utilization == HARD_WALL_SCALE) return HARD_WALL_SCALE;

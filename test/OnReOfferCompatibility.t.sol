@@ -114,7 +114,8 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
     }
 
     /// @dev Live Prop AMM trackers keep their first six slots; the buy count packs into the free
-    /// bytes after `assetToken` and the previous net buys take a new seventh slot.
+    /// bytes after `assetToken`, the previous net buys take a new seventh slot and the cadence start
+    /// shift a new eighth one.
     function test_PropAmmStateStorageLayoutIsStable() public {
         PropAmmConfig memory config = _basePropAmmTestConfig();
         config.epochDurationSeconds = 100;
@@ -156,16 +157,41 @@ contract OnReOfferCompatibilityTest is OnReAppTestBase {
         assertEq(_propAmmSlot(propAmmId, 5), bytes32(uint256(uint160(address(usd))) | uint256(1) << 160));
         assertEq(_propAmmSlot(propAmmId, 6), bytes32(uint256(2_000_000))); // previousNetBuyValueStable
 
-        // `getPropAmmState` keeps its selector and returns the stored struct: fifteen static words,
-        // the two new fields last.
+        // The start shift reads zero until it is set, and setting it writes only its own slot.
+        assertEq(_propAmmSlot(propAmmId, 7), bytes32(0)); // cadenceU0MaxScaled
+        bytes32[7] memory slotsBefore;
+        for (uint256 i; i < slotsBefore.length; ++i) {
+            slotsBefore[i] = _propAmmSlot(propAmmId, i);
+        }
+        app.setPropAmmCadenceU0Max(propAmmId, 1_234);
+        for (uint256 i; i < slotsBefore.length; ++i) {
+            assertEq(_propAmmSlot(propAmmId, i), slotsBefore[i]);
+        }
+        assertEq(_propAmmSlot(propAmmId, 7), bytes32(uint256(1_234)));
+
+        // `getPropAmmState` keeps its selector and returns the stored struct: sixteen static words,
+        // the three new fields last.
         (bool ok, bytes memory data) =
             address(app).staticcall(abi.encodeWithSelector(app.getPropAmmState.selector, propAmmId));
         assertTrue(ok);
         assertEq(app.getPropAmmState.selector, bytes4(0xfb955a85));
-        assertEq(data.length, 15 * 32);
+        assertEq(data.length, 16 * 32);
         assertEq(_word(data, 12), uint256(uint160(address(usd)))); // assetToken
         assertEq(_word(data, 13), 1); // currentBuyTradeCount
         assertEq(_word(data, 14), 2_000_000); // previousNetBuyValueStable
+        assertEq(_word(data, 15), 1_234); // cadenceU0MaxScaled
+    }
+
+    /// @dev The start shift has its own setter, so the Prop AMM config call and event are unchanged.
+    function test_PropAmmConfigCallAndEventAreStable() public view {
+        assertEq(app.configurePropAmm.selector, bytes4(0x8608149c));
+        assertEq(
+            PropAmmConfigured.selector, bytes32(0x3942fe10fe3150053ae0a01b0512d5639278bc978a47063b5c4afb5e9deba442)
+        );
+        assertEq(app.setPropAmmCadenceU0Max.selector, bytes4(0xf8d23ad3));
+        assertEq(
+            PropAmmCadenceU0MaxSet.selector, bytes32(0x0507731aaaac1f65110b1d704390c9cfa4f04774a36db425fb61a33c827c2bdc)
+        );
     }
 
     function test_UserFacingSelectorsAreStable() public view {

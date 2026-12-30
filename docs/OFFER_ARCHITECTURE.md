@@ -141,8 +141,10 @@ settings are not included in the identity hash.
 Every kind is first created through `createQuoter(kind, instanceId)`. Quoter
 kinds with additional state then expose a typed configuration function. For
 `PropAmm`, `configurePropAmm` binds the pair on its first call and updates
-only the mutable curve, cadence, and wall settings on later calls. An
-unconfigured `PropAmm` cannot be assigned to an OfferConfig.
+only the mutable curve, cadence, and wall settings on later calls. The cadence
+start shift is separate: `setPropAmmCadenceU0Max` sets it on a configured instance
+(see "Cadence start shift" below). An unconfigured `PropAmm` cannot be assigned to
+an OfferConfig.
 
 A `PropAmm` proprietary automated market maker instance is immutably bound to one
 asset and one managed token.
@@ -527,9 +529,10 @@ The Prop AMM configuration stored per quoter instance is:
 - fixed volume epoch duration;
 - dynamic-wall sensitivity.
 
-Each instance also stores, in asset base units, the current sell and buy value,
-the previous net sell and net buy value, the current sell and buy count, and the
-epoch start. Successful buys add their net asset input to buy value and increment
+The cadence start shift, `cadenceU0MaxScaled`, is stored next to that configuration,
+not in it, and is zero (off) until the boss sets it. Each instance also stores, in
+asset base units, the current sell and buy value, the previous net sell and net buy
+value, the current sell and buy count, and the epoch start. Successful buys add their net asset input to buy value and increment
 the buy count; successful sells add the raw pre-curve asset output to sell value
 and increment the sell count. A NAV offer linked to the instance records the same
 way. State is updated before external token calls and the entire update rolls
@@ -581,7 +584,10 @@ dynamicWall       = actualLiquidity / (1 + sensitivity * effectivePressure / act
 effectiveLiquidity = min(dynamicWall, hardWallReserve)
 utilization       = A / effectiveLiquidity
 cadenceWave       = maxWave * min(count / threshold, 1)     (trade's direction, current window only)
-haircut           = max(pegHaircut * utilization^exponent, cadenceTarget(utilization, cadenceWave))
+cadenceStart      = cadenceU0Max * min(count / threshold, 1) (trade's direction, current window only)
+cadenceTarget     = E(cadenceStart + (1 - cadenceStart) * min(utilization, 1)) * cadenceWave / 3
+                    with E(x) = 8x / (7x + 1)
+haircut           = max(pegHaircut * utilization^exponent, cadenceTarget)
 amountOut         = R * max(0, 1 - haircut)
 ```
 
@@ -591,6 +597,43 @@ implementation, and a buy and a sell against mirrored state quote the same
 factor, as Solana's tests require. A quote that rounds to zero reverts with
 `InvalidAmountError`. Since the TVL is read at quote time, a buy's curve and refill
 targets use the supply before its BUFFER accrual and mint, as on Solana.
+
+#### Cadence start shift
+
+Without a start shift, every part of a split trade starts at utilization zero of the
+cadence wave and pays almost no cadence haircut. `cadenceU0MaxScaled` (Solana's
+`cadence_u0_max_scaled`, "u0 max") moves the start of the wave up as the current
+window's trade count of the priced direction rises, for buys and sells alike, each
+with its own prior count. It is a utilization with scale 10,000, at most 10,000
+(utilization 1.0), not basis points of haircut. The base curve is not shifted, so
+where it is the larger term pricing is unchanged. With zero, with no prior trade of
+the direction in the window, or outside the window, every quote is identical to the
+unshifted one.
+
+The shift raises the haircut of whole trades too, small ones most. For example, on a
+curve with exponent 1.9, peg haircut 36.5%, cadence wave 0.2, threshold 20 and
+sensitivity 2.0, against a 1,000,000 USD vault after 20 buys in the window and with
+no net volume, a 50,000 USD buy at a NAV of 1 receives:
+
+| `cadenceU0MaxScaled` | One 50,000 buy | Ten 5,000 buys | Gained by splitting |
+| ---: | ---: | ---: | ---: |
+| 0 | 48,941.03 | 49,864.35 | 923.31 |
+| 1,000 | 48,051.96 | 48,388.41 | 336.45 |
+| 2,000 | 47,597.24 | 47,758.48 | 161.24 |
+| 5,000 | 47,002.31 | 47,033.58 | 31.27 |
+| 10,000 | 46,666.67 | 46,666.67 | 0.00 |
+
+The boss (`DEFAULT_ADMIN_ROLE`) sets it with
+`setPropAmmCadenceU0Max(quoterId, cadenceU0MaxScaled)`, which emits
+`PropAmmCadenceU0MaxSet` with the previous and new values and keeps the config, pair
+and pressure. An unchanged value reverts with `NoChangeError`, an unconfigured
+instance with `PropAmmConfigurationRequiredError`. `getPropAmmState` returns the
+stored value as its last field. The setter (new value against the stored config) and
+`configurePropAmm` (new config against the stored value) enforce the same limits as
+Solana and revert with `InvalidAmountError`: a value of at most 10,000 and, unless it
+is zero, a cadence wave of at most 30,000 (3.0) and a starting haircut strictly below
+100% at a full count, which at wave 30,000 excludes 10,000. A wave above 30,000
+therefore needs the shift set to zero first.
 
 For `AssetToManaged`, the Diamond collects the input asset, accounts the fee in
 the Fee vault, refills the destination vault (after a Prop AMM buy was priced

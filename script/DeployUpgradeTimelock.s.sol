@@ -9,7 +9,7 @@ import {UpgradeTimelockScript} from "./base/UpgradeTimelockScript.sol";
 /// Step 1. Deploys the upgrade timelock through the CREATE2 factory. Any wallet may broadcast it: the
 /// deployer receives no role. Idempotent: an existing timelock at the derived address is only checked.
 ///
-/// Env: ONRE_ENV, UPGRADE_SQUADS, TIMELOCK_MIN_DELAY, TIMELOCK_ADMIN (zero address for none), optional TIMELOCK_SALT.
+/// Env: ONRE_ENV, UPGRADE_SAFE, TIMELOCK_MIN_DELAY, TIMELOCK_ADMIN (zero address for none), optional TIMELOCK_SALT.
 /// Run with --rpc-url and, to send, --broadcast plus a signer (--account / --private-key).
 contract DeployUpgradeTimelock is UpgradeTimelockScript {
     using StdStyle for *;
@@ -19,18 +19,16 @@ contract DeployUpgradeTimelock is UpgradeTimelockScript {
         TimelockParams memory p = _loadTimelockParams();
 
         IDiamondProxy app = IDiamondProxy(env.diamond);
-        if (!app.hasRole(app.UPGRADER_ROLE(), p.squads)) {
-            console.log(
-                "Note: UPGRADE_SQUADS does not hold UPGRADER_ROLE (expected when replacing a timelock)".yellow()
-            );
+        if (!app.hasRole(app.UPGRADER_ROLE(), p.safe)) {
+            console.log("Note: UPGRADE_SAFE does not hold UPGRADER_ROLE (expected when replacing a timelock)".yellow());
         }
 
         address expected = _timelockAddress(p);
         if (expected.code.length == 0) {
-            address[] memory onlySquads = new address[](1);
-            onlySquads[0] = p.squads;
+            address[] memory onlySafe = new address[](1);
+            onlySafe[0] = p.safe;
             vm.startBroadcast();
-            timelock = new TimelockController{salt: p.salt}(p.minDelay, onlySquads, onlySquads, p.admin);
+            timelock = new TimelockController{salt: p.salt}(p.minDelay, onlySafe, onlySafe, p.admin);
             vm.stopBroadcast();
             require(address(timelock) == expected, "unexpected timelock address");
         } else {
@@ -40,7 +38,7 @@ contract DeployUpgradeTimelock is UpgradeTimelockScript {
         timelock = _requireTimelock(p);
         require(timelock.getMinDelay() == p.minDelay, "unexpected timelock delay");
 
-        _log("Upgrade squads", p.squads);
+        _log("Upgrade Safe", p.safe);
         _log("Min delay (s)", p.minDelay);
         _log("Timelock admin", p.admin);
         _log("Timelock", address(timelock));

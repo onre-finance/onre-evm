@@ -19,9 +19,9 @@ contract ScheduleTimelockUpgrade is UpgradeTimelockScript {
         require(data.length >= 4, "UPGRADE_CALLDATA not set");
 
         // The upgrade multisig is the timelock's proposer and executor.
-        address squads = vm.envAddress("UPGRADE_SQUADS");
-        _requireSquadsOnly(timelock, squads);
-        _init(env.diamond, squads);
+        address upgradeSafe = vm.envAddress("UPGRADE_SAFE");
+        _requireSafeOnly(timelock, upgradeSafe);
+        _init(env.diamond, upgradeSafe);
 
         bytes32 id = timelock.hashOperation(env.diamond, 0, data, bytes32(0), salt);
         require(!timelock.isOperationDone(id), "operation already executed; use a new UPGRADE_SALT");

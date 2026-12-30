@@ -20,34 +20,34 @@ contract UpgradeTimelockTest is Test, OnReDiamondTestHelper {
     uint256 private constant DELAY = 1 hours;
 
     address private boss = makeAddr("boss");
-    address private squads = makeAddr("squads");
+    address private safe = makeAddr("safe");
     address private other = makeAddr("other");
     address private timelockAdmin = makeAddr("timelockAdmin");
-    address private newSquads = makeAddr("newSquads");
+    address private newSafe = makeAddr("newSafe");
     IDiamondProxy private app;
     TimelockController private timelock;
     bytes32 private upgraderRole;
 
     function setUp() public {
         app = _deployDiamondApp(
-            InitializeParams({boss: boss, admin: boss, worker: boss, upgrader: squads, approvers: new address[](0)})
+            InitializeParams({boss: boss, admin: boss, worker: boss, upgrader: safe, approvers: new address[](0)})
         );
         upgraderRole = app.UPGRADER_ROLE();
 
-        address[] memory onlySquads = new address[](1);
-        onlySquads[0] = squads;
+        address[] memory onlySafe = new address[](1);
+        onlySafe[0] = safe;
         vm.prank(other); // any deployer; it receives no role
-        timelock = new TimelockController(DELAY, onlySquads, onlySquads, timelockAdmin);
+        timelock = new TimelockController(DELAY, onlySafe, onlySafe, timelockAdmin);
 
         vm.startPrank(boss);
         app.grantRole(upgraderRole, address(timelock));
-        app.revokeRole(upgraderRole, squads);
+        app.revokeRole(upgraderRole, safe);
         vm.stopPrank();
     }
 
     function test_HandOverLeavesTimelockAsOnlyUpgrader() public view {
         assertTrue(app.hasRole(upgraderRole, address(timelock)));
-        assertFalse(app.hasRole(upgraderRole, squads));
+        assertFalse(app.hasRole(upgraderRole, safe));
         assertFalse(timelock.hasRole(timelock.DEFAULT_ADMIN_ROLE(), other));
         assertFalse(timelock.hasRole(timelock.PROPOSER_ROLE(), other));
         assertFalse(timelock.hasRole(timelock.EXECUTOR_ROLE(), address(0)));
@@ -56,31 +56,31 @@ contract UpgradeTimelockTest is Test, OnReDiamondTestHelper {
     }
 
     /// The admin is the recovery path: it moves all three operator roles to a new multisig instantly.
-    function test_AdminReplacesSquadsWithoutDelay() public {
+    function test_AdminReplacesSafeWithoutDelay() public {
         bytes32[3] memory roles = [timelock.PROPOSER_ROLE(), timelock.EXECUTOR_ROLE(), timelock.CANCELLER_ROLE()];
         vm.startPrank(timelockAdmin);
         for (uint256 i; i < roles.length; ++i) {
-            timelock.grantRole(roles[i], newSquads);
-            timelock.revokeRole(roles[i], squads);
+            timelock.grantRole(roles[i], newSafe);
+            timelock.revokeRole(roles[i], safe);
         }
         vm.stopPrank();
 
         (, bytes memory data) = _cut();
-        vm.prank(squads);
+        vm.prank(safe);
         vm.expectRevert();
         timelock.schedule(address(app), 0, data, bytes32(0), bytes32(0), DELAY);
 
-        vm.prank(newSquads);
+        vm.prank(newSafe);
         timelock.schedule(address(app), 0, data, bytes32(0), bytes32(0), DELAY);
         bytes32 id = timelock.hashOperation(address(app), 0, data, bytes32(0), bytes32(0));
 
         // The replaced multisig can no longer block upgrades.
-        vm.prank(squads);
+        vm.prank(safe);
         vm.expectRevert();
         timelock.cancel(id);
 
         vm.warp(block.timestamp + DELAY);
-        vm.prank(newSquads);
+        vm.prank(newSafe);
         timelock.execute(address(app), 0, data, bytes32(0), bytes32(0));
         assertEq(TimelockTestFacet(address(app)).timelockVersion(), 7);
     }
@@ -120,7 +120,7 @@ contract UpgradeTimelockTest is Test, OnReDiamondTestHelper {
     /// Emergency brake: the admin can grant itself CANCELLER_ROLE and cancel a pending upgrade.
     function test_AdminCanCancelPendingUpgrade() public {
         (, bytes memory data) = _cut();
-        vm.prank(squads);
+        vm.prank(safe);
         timelock.schedule(address(app), 0, data, bytes32(0), bytes32(0), DELAY);
         bytes32 id = timelock.hashOperation(address(app), 0, data, bytes32(0), bytes32(0));
 
@@ -131,23 +131,23 @@ contract UpgradeTimelockTest is Test, OnReDiamondTestHelper {
         assertFalse(timelock.isOperation(id));
     }
 
-    function test_SquadsCannotCutDirectly() public {
+    function test_SafeCannotCutDirectly() public {
         (IDiamondCut.FacetCut[] memory cut,) = _cut();
-        vm.prank(squads);
+        vm.prank(safe);
         vm.expectRevert(
-            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, squads, upgraderRole)
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, safe, upgraderRole)
         );
         IDiamondCut(address(app)).diamondCut(cut, address(0), "");
     }
 
-    function test_OnlySquadsCanScheduleAndExecute() public {
+    function test_OnlySafeCanScheduleAndExecute() public {
         (, bytes memory data) = _cut();
 
         vm.prank(other);
         vm.expectRevert();
         timelock.schedule(address(app), 0, data, bytes32(0), bytes32(0), DELAY);
 
-        vm.prank(squads);
+        vm.prank(safe);
         timelock.schedule(address(app), 0, data, bytes32(0), bytes32(0), DELAY);
         vm.warp(block.timestamp + DELAY);
 
@@ -158,23 +158,23 @@ contract UpgradeTimelockTest is Test, OnReDiamondTestHelper {
 
     function test_UpgradeAppliesOnlyAfterDelay() public {
         (, bytes memory data) = _cut();
-        vm.prank(squads);
+        vm.prank(safe);
         timelock.schedule(address(app), 0, data, bytes32(0), bytes32(0), DELAY);
 
         vm.warp(block.timestamp + DELAY - 1);
-        vm.prank(squads);
+        vm.prank(safe);
         vm.expectRevert();
         timelock.execute(address(app), 0, data, bytes32(0), bytes32(0));
 
         vm.warp(block.timestamp + 1);
-        vm.prank(squads);
+        vm.prank(safe);
         timelock.execute(address(app), 0, data, bytes32(0), bytes32(0));
         assertEq(TimelockTestFacet(address(app)).timelockVersion(), 7);
     }
 
-    function test_SquadsCanCancelScheduledUpgrade() public {
+    function test_SafeCanCancelScheduledUpgrade() public {
         (, bytes memory data) = _cut();
-        vm.startPrank(squads);
+        vm.startPrank(safe);
         timelock.schedule(address(app), 0, data, bytes32(0), bytes32(0), DELAY);
         bytes32 id = timelock.hashOperation(address(app), 0, data, bytes32(0), bytes32(0));
         timelock.cancel(id);

@@ -229,9 +229,9 @@ vault as its eighteenth.
 `destinationVaultId` is appended, so deployed offers keep their behaviour without
 a migration: a sell's liquidity vault is its source, and a buy without one still
 mints. A deployed buy that named a liquidity vault for refills would read it as
-its source; none exists on Ethereum mainnet, and the upgrade rehearsal asserts it.
-Such an offer must have its references re-set with the upgrade; see
-`DEPLOYMENT.md`.
+its source and revert while that vault holds no managed token. Both USDG buys on
+Ethereum mainnet have named one since 2026-12-22, so their vault must be detached
+before the upgrade; see "Ethereum mainnet: detach first" in `DEPLOYMENT.md`.
 
 A buy's source vault is stocked with the managed token by anyone through
 `depositConfigurableVault(vaultId, managedToken, amount)` after approving the

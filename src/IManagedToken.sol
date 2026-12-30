@@ -24,6 +24,9 @@ interface IManagedToken is IGetCCIPAdmin {
     event BufferControllerSet(address indexed oldController, address indexed newController);
     event KillSwitchControllerInitialized(address indexed controller);
     event MintLimitsSet(uint256 oldMaxSupply, uint256 newMaxSupply, uint256 oldMaxMintAmount, uint256 newMaxMintAmount);
+    event UpgraderTransferStarted(address indexed currentUpgrader, address indexed pendingUpgrader);
+    event UpgraderTransferCancelled(address indexed currentUpgrader, address indexed cancelledPendingUpgrader);
+    event UpgraderTransferred(address indexed previousUpgrader, address indexed newUpgrader);
 
     error SenderNotMinterError(address sender);
     error SenderNotBurnerError(address sender);
@@ -35,6 +38,8 @@ interface IManagedToken is IGetCCIPAdmin {
     error MaxSupplyBelowCurrentSupplyError(uint256 maxSupply, uint256 currentSupply);
     error MaxSupplyExceededError(uint256 currentSupply, uint256 amount, uint256 maxSupply);
     error MaxMintAmountExceededError(uint256 amount, uint256 maxMintAmount);
+    error UpgraderRoleManagedSeparatelyError();
+    error NotPendingUpgraderError(address account);
 
     function mint(address to, uint256 amount) external;
 

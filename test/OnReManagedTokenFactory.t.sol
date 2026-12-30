@@ -7,6 +7,9 @@ import {ManagedToken} from "../src/ManagedToken.sol";
 import {InvalidDecimalsError, InvalidManagedTokenImplementationError} from "../src/types/OnReAppErrors.sol";
 import {ManagedTokenConfig} from "../src/types/OnReTypes.sol";
 import {OnReAppTestBase} from "./helpers/OnReAppTestBase.sol";
+import {LegacyManagedToken} from "./legacy/LegacyManagedToken.sol";
+import {DeployManagedToken} from "../script/DeployManagedToken.s.sol";
+import {EnvironmentScript} from "../script/base/EnvironmentScript.sol";
 
 contract OnReManagedTokenFactoryFacetTest is OnReAppTestBase {
     bytes32 private constant IMPLEMENTATION_SLOT = 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
@@ -35,6 +38,11 @@ contract OnReManagedTokenFactoryFacetTest is OnReAppTestBase {
         assertEq(token.getCCIPAdmin(), ccipAdmin);
         assertTrue(token.hasRole(token.DEFAULT_ADMIN_ROLE(), tokenAdmin));
         assertTrue(token.hasRole(token.UPGRADER_ROLE(), tokenAdmin));
+        assertEq(token.upgrader(), tokenAdmin);
+        assertEq(token.pendingUpgrader(), address(0));
+        // The Diamond and its boss hold neither token role.
+        assertFalse(token.hasRole(token.UPGRADER_ROLE(), address(app)));
+        assertFalse(token.hasRole(token.UPGRADER_ROLE(), address(this)));
         assertTrue(token.isMinter(address(app)));
         assertTrue(token.isBurner(address(app)));
         assertTrue(token.isMinter(additionalMinter));
@@ -50,6 +58,42 @@ contract OnReManagedTokenFactoryFacetTest is OnReAppTestBase {
         assertEq(app.deployedManagedTokenAt(1), tokenAddress);
         assertTrue(app.isManagedTokenDeployed(tokenAddress));
         assertEq(app.getDeployedManagedTokens()[1], tokenAddress);
+    }
+
+    /// @dev The factory may be given an implementation from before the single upgrader; the
+    /// unchanged `InitializeParams` still initializes it, with its role-based upgrader, and the
+    /// token can later move to the single upgrader with `migrateUpgrader`.
+    function test_FactoryStillDeploysALegacyImplementationThatCanMigrateLater() public {
+        address legacyImplementation = address(new LegacyManagedToken());
+        ManagedToken token = ManagedToken(
+            app.deployManagedToken(
+                legacyImplementation,
+                "Managed EUR",
+                "MEUR",
+                6,
+                tokenAdmin,
+                ccipAdmin,
+                new address[](0),
+                new address[](0)
+            )
+        );
+        bytes32 upgraderRole = token.UPGRADER_ROLE();
+        assertTrue(token.hasRole(upgraderRole, tokenAdmin));
+        (bool hasUpgraderGetter,) = address(token).staticcall(abi.encodeCall(ManagedToken.upgrader, ()));
+        assertFalse(hasUpgraderGetter);
+
+        ManagedToken newImplementation = new ManagedToken();
+        vm.prank(tokenAdmin);
+        token.upgradeToAndCall(
+            address(newImplementation), abi.encodeCall(ManagedToken.migrateUpgrader, (new address[](0)))
+        );
+        assertEq(token.upgrader(), tokenAdmin);
+        assertTrue(token.hasRole(upgraderRole, tokenAdmin));
+        assertEq(token.decimals(), 6);
+        assertTrue(token.isMinter(address(app)));
+        vm.expectRevert(IManagedToken.UpgraderRoleManagedSeparatelyError.selector);
+        vm.prank(tokenAdmin);
+        token.grantRole(upgraderRole, user);
     }
 
     function test_OnlyBossCanDeployManagedToken() public {
@@ -126,6 +170,17 @@ contract OnReManagedTokenFactoryFacetTest is OnReAppTestBase {
         );
         vm.prank(user);
         secondToken.upgradeToAndCall(address(newImplementation), "");
+        // Neither the Diamond's boss nor the Diamond itself is the token's upgrader.
+        address[2] memory outsiders = [address(this), address(app)];
+        for (uint256 i; i < outsiders.length; ++i) {
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    IAccessControl.AccessControlUnauthorizedAccount.selector, outsiders[i], secondToken.UPGRADER_ROLE()
+                )
+            );
+            vm.prank(outsiders[i]);
+            secondToken.upgradeToAndCall(address(newImplementation), "");
+        }
 
         vm.prank(tokenAdmin);
         secondToken.upgradeToAndCall(address(newImplementation), "");
@@ -210,6 +265,23 @@ contract OnReManagedTokenFactoryFacetTest is OnReAppTestBase {
         assertEq(app.deployedManagedTokenCount(), countBefore);
     }
 
+    function test_DeployScriptMakesTheSafeTheTokenUpgrader() public {
+        DeployManagedTokenHarness script = new DeployManagedTokenHarness();
+        // The boss of the test Diamond plays the Safe.
+        script.configure(
+            EnvironmentScript.Environment({
+                chainId: block.chainid, diamond: address(app), safe: address(this), settlementAccount: address(0)
+            })
+        );
+        uint256 countBefore = app.deployedManagedTokenCount();
+        script.run("Managed EUR", "MEUR", 6, bytes32(uint256(7)));
+
+        ManagedToken token = ManagedToken(app.deployedManagedTokenAt(countBefore));
+        assertEq(token.upgrader(), address(this));
+        assertTrue(token.hasRole(token.UPGRADER_ROLE(), address(this)));
+        assertTrue(token.hasRole(token.DEFAULT_ADMIN_ROLE(), address(this)));
+    }
+
     function _singleAddress(address account) private pure returns (address[] memory accounts) {
         accounts = new address[](1);
         accounts[0] = account;
@@ -217,6 +289,18 @@ contract OnReManagedTokenFactoryFacetTest is OnReAppTestBase {
 
     function _implementationOf(address proxy) private view returns (address) {
         return address(uint160(uint256(vm.load(proxy, IMPLEMENTATION_SLOT))));
+    }
+}
+
+contract DeployManagedTokenHarness is DeployManagedToken {
+    Environment internal environment;
+
+    function configure(Environment memory env) external {
+        environment = env;
+    }
+
+    function _loadEnvironment() internal view override returns (Environment memory) {
+        return environment;
     }
 }
 

@@ -9,9 +9,9 @@ import {IDiamondProxy} from "../../src/generated/IDiamondProxy.sol";
 import {InitializeParams} from "../../src/types/OnReTypes.sol";
 
 /// @notice Deploys the app exactly the way `gemforge deploy` does.
-/// @dev The proxy constructor installs the core facets and grants the caller a
-/// bootstrap UPGRADER_ROLE; the single follow-up cut installs every application
-/// facet and runs the initializer, which hands that role over. Facet selectors
+/// @dev The proxy constructor installs the core facets and makes the caller the
+/// bootstrap upgrader; the single follow-up cut installs every application
+/// facet and runs the initializer, which hands the upgrader over to the configured one. Facet selectors
 /// come from `LibDiamondHelper`, which Gemforge regenerates from the facet ABIs
 /// on every `gemforge build`, so tests exercise the deployed selector set rather
 /// than a hand-maintained copy of it.

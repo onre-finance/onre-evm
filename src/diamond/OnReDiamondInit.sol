@@ -16,7 +16,6 @@ import {IDiamondLoupe} from "./contracts/interfaces/IDiamondLoupe.sol";
 import {LibDiamond} from "./contracts/libraries/LibDiamond.sol";
 import {LibOnReStorage} from "./LibOnReStorage.sol";
 import {LibOnReAccessControl} from "../libraries/LibOnReAccessControl.sol";
-import {LibOnReRoles} from "../libraries/LibOnReRoles.sol";
 
 contract OnReDiamondInit {
     function init(InitializeParams calldata params) external {
@@ -35,6 +34,9 @@ contract OnReDiamondInit {
         }
 
         s.initialized = true;
+        // `DiamondProxy` makes its deployer the upgrader so it can sign this first cut. `init`
+        // runs inside that cut and replaces it with the configured upgrader, so no deployment
+        // leaves a hot key with cut rights unless that key is the configured upgrader.
         LibOnReAccessControl._initialize(params.boss, params.admin, params.worker, params.upgrader);
 
         uint256 approverLength = params.approvers.length;
@@ -47,20 +49,6 @@ contract OnReDiamondInit {
         ds.supportedInterfaces[type(IDiamondCut).interfaceId] = true;
         ds.supportedInterfaces[type(IDiamondLoupe).interfaceId] = true;
         ds.supportedInterfaces[type(IAccessControl).interfaceId] = true;
-        _handOffBootstrapUpgrader(params.upgrader);
-    }
-
-    /// @notice Drops the deployer's temporary upgrade authority.
-    /// @dev `DiamondProxy` grants UPGRADER_ROLE to its deployer so the very
-    /// first `diamondCut` (the one carrying this initializer) can be signed by
-    /// the deployment wallet. `init` runs inside that cut via delegatecall, so
-    /// `msg.sender` is still that wallet. Once the configured upgrader holds
-    /// the role, the bootstrap grant has to go, or every deployment would
-    /// leave a hot key with permanent cut rights.
-    function _handOffBootstrapUpgrader(address upgrader) private {
-        if (msg.sender != upgrader) {
-            LibOnReAccessControl._revokeRoleUnchecked(LibOnReRoles.UPGRADER_ROLE, msg.sender);
-        }
     }
 
     function _addApprover(LibOnReStorage.AppStorage storage s, address approver) private {

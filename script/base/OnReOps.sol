@@ -56,6 +56,13 @@ abstract contract OnReOps is SafeScript {
         );
     }
 
+    function _setLiquidityVaultSettings(bytes32 vaultId, uint16 refillShareBps, uint16 hardWallTargetBps) internal {
+        _diamondCall(
+            "setLiquidityVaultSettings",
+            abi.encodeCall(IDiamondProxy.setLiquidityVaultSettings, (vaultId, refillShareBps, hardWallTargetBps))
+        );
+    }
+
     function _createFeeConfig(uint64 instanceId, uint16 basisPoints, uint256 minimumFeeAmount, bytes32 feeVaultId)
         internal
     {
@@ -65,8 +72,19 @@ abstract contract OnReOps is SafeScript {
         );
     }
 
+    function _setFeeConfigTokenDecimals(bytes32 feeConfigId, uint8 tokenDecimals) internal {
+        _diamondCall(
+            "setFeeConfigTokenDecimals",
+            abi.encodeCall(IDiamondProxy.setFeeConfigTokenDecimals, (feeConfigId, tokenDecimals))
+        );
+    }
+
     function _makeOfferConfig(MakeOfferConfigParams memory params) internal {
         _diamondCall("makeOfferConfig", abi.encodeCall(IDiamondProxy.makeOfferConfig, (params)));
+    }
+
+    function _addToWhitelist(bytes32 offerId, address account) internal {
+        _diamondCall("addToWhitelist", abi.encodeCall(IDiamondProxy.addToWhitelist, (offerId, account)));
     }
 
     function _setOfferConfigEnabled(bytes32 offerId, bool enabled) internal {

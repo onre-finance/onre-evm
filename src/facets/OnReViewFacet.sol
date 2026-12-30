@@ -40,8 +40,14 @@ contract OnReViewFacet is IAppConfig {
         return LibOnReView._getFeeConfig(feeConfigId);
     }
 
+    /// @notice The stored offer, every field included.
     function getOfferConfig(bytes32 offerConfigId) external view returns (OfferConfig memory) {
         return LibOnReView._getOfferConfig(offerConfigId);
+    }
+
+    /// @notice Whether `account` may take the Whitelisted offer `offerConfigId`.
+    function isWhitelisted(bytes32 offerConfigId, address account) external view returns (bool) {
+        return LibOnReView._isWhitelisted(offerConfigId, account);
     }
 
     function getFulfillmentRequest(bytes32 fulfillmentRequestId) external view returns (FulfillmentRequest memory) {

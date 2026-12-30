@@ -2,6 +2,7 @@
 pragma solidity 0.8.35;
 
 import {console} from "forge-std/Script.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {OfferConfiguration} from "./OfferConfiguration.sol";
 import {IDiamondProxy} from "../../src/generated/IDiamondProxy.sol";
 import {OnReIds} from "../../src/libraries/OnReIds.sol";
@@ -16,9 +17,10 @@ import {
     ConfigurableVault,
     FeeConfig,
     MakeOfferConfigParams,
-    OfferConfig,
     OfferDirection,
-    OfferFlow,
+    OfferAccess,
+    OfferConfig,
+    OfferExecution,
     Pricer,
     PricingVector,
     PropAmmState,
@@ -40,34 +42,44 @@ abstract contract OfferSetup is OfferConfiguration {
         NamedIds fees;
     }
 
-    /// Compatibility scripts select offers by their explicit flow, direction, and quoter kind.
-    function _setupMatchingOffers(OfferFlow flow, OfferDirection direction, QuoterKind kind) internal {
+    /// Compatibility scripts select offers by their explicit access, execution, direction, and quoter kind.
+    function _setupMatchingOffers(
+        OfferAccess access,
+        OfferExecution execution,
+        OfferDirection direction,
+        QuoterKind kind
+    ) internal {
         Configuration memory config = _loadOfferConfiguration();
+        OfferDefinition[] memory allOffers = config.offers;
         uint256 count;
         for (uint256 i; i < config.offers.length; ++i) {
-            if (_matchesSelection(config, config.offers[i], flow, direction, kind)) ++count;
+            if (_matchesSelection(config, config.offers[i], access, execution, direction, kind)) ++count;
         }
         require(count != 0, "No matching offers configured; use SetupOffers for all definitions");
         OfferDefinition[] memory selected = new OfferDefinition[](count);
         count = 0;
         for (uint256 i; i < config.offers.length; ++i) {
-            if (_matchesSelection(config, config.offers[i], flow, direction, kind)) {
+            if (_matchesSelection(config, config.offers[i], access, execution, direction, kind)) {
                 selected[count++] = config.offers[i];
             }
         }
         config.offers = selected;
-        _setupOffers(_loadEnvironment(), config);
+        // Every fee config is still ensured, so its binding is checked against all configured offers.
+        _setupOffers(_loadEnvironment(), config, allOffers);
         _printTxs();
     }
 
     function _matchesSelection(
         Configuration memory config,
         OfferDefinition memory offer,
-        OfferFlow flow,
+        OfferAccess access,
+        OfferExecution execution,
         OfferDirection direction,
         QuoterKind kind
     ) private pure returns (bool) {
-        if (offer.flow != flow || offer.direction != direction) return false;
+        if (offer.access != access || offer.execution != execution || offer.direction != direction) {
+            return false;
+        }
         for (uint256 i; i < config.quoters.length; ++i) {
             if (_is(config.quoters[i].name, offer.quoter)) return config.quoters[i].kind == kind;
         }
@@ -75,9 +87,19 @@ abstract contract OfferSetup is OfferConfiguration {
     }
 
     function _setupOffers(Environment memory env, Configuration memory config) internal {
+        _setupOffers(env, config, config.offers);
+    }
+
+    /// @dev `allConfiguredOffers` is every offer in the config, also those a compatibility script
+    /// does not set up; fee config bindings are checked against all of them.
+    function _setupOffers(
+        Environment memory env,
+        Configuration memory config,
+        OfferDefinition[] memory allConfiguredOffers
+    ) internal {
         _init(env.diamond, env.safe);
         References memory refs = _resolve(config);
-        // The contract validates fee limits, vault kinds, quoter/flow compatibility,
+        // The contract validates fee limits, vault kinds, quoter and pair compatibility,
         // and Prop AMM pairs during simulation. Only the named pricer binding is off-chain.
         for (uint256 i; i < config.offers.length; ++i) {
             OfferDefinition memory offer = config.offers[i];
@@ -86,9 +108,21 @@ abstract contract OfferSetup is OfferConfiguration {
                 "Offer pricer must be managed token USD pricer"
             );
         }
+        // Setup ensures every fee config, and binding one does not look at the offers already using
+        // it, so each configured consumer of a bound entry is checked before any call is prepared.
+        for (uint256 i; i < allConfiguredOffers.length; ++i) {
+            OfferDefinition memory offer = allConfiguredOffers[i];
+            uint8 feeTokenDecimals = config.feeConfigs[_index(refs.fees, offer.feeConfig)].tokenDecimals;
+            if (feeTokenDecimals != 0) {
+                require(
+                    _offerTokenInDecimals(offer) == feeTokenDecimals,
+                    "Offer input token decimals differ from its fee config tokenDecimals"
+                );
+            }
+        }
         bool permissionless;
         for (uint256 i; i < config.offers.length; ++i) {
-            if (config.offers[i].flow == OfferFlow.Permissionless) permissionless = true;
+            if (_usesSettlementAccount(config.offers[i])) permissionless = true;
         }
         if (permissionless) {
             require(env.settlementAccount != address(0), "SETTLEMENT_ACCOUNT not set");
@@ -115,24 +149,35 @@ abstract contract OfferSetup is OfferConfiguration {
         }
         for (uint256 i; i < config.offers.length; ++i) {
             OfferDefinition memory definition = config.offers[i];
-            (address tokenIn, address tokenOut) = _tokens(definition);
-            MakeOfferConfigParams memory params = MakeOfferConfigParams({
-                tokenIn: tokenIn,
-                tokenOut: tokenOut,
-                flow: definition.flow,
-                quoterId: _ref(refs.quoters, definition.quoter),
-                feeConfigId: _ref(refs.fees, definition.feeConfig),
-                proceedsVaultId: _ref(refs.vaults, definition.proceedsVault),
-                liquidityVaultId: _is(definition.liquidityVault, "none")
-                    ? bytes32(0)
-                    : _ref(refs.vaults, definition.liquidityVault)
-            });
-            bytes32 offerId = _ensureOffer(params, definition.enabled);
+            bytes32 offerId = _ensureOffer(_offerParams(refs, definition), definition.enabled);
+            _ensureWhitelist(offerId, definition.whitelist);
             console.log("Offer:", definition.name);
             console.log("Enabled:", definition.enabled);
             _log("Offer ID", offerId);
             _log("USD pricer ID", _ref(refs.pricers, definition.pricer));
         }
+    }
+
+    function _offerParams(References memory refs, OfferDefinition memory definition)
+        private
+        pure
+        returns (MakeOfferConfigParams memory)
+    {
+        (address tokenIn, address tokenOut) = _tokens(definition);
+        return MakeOfferConfigParams({
+            tokenIn: tokenIn,
+            tokenOut: tokenOut,
+            instanceId: definition.instanceId,
+            access: definition.access,
+            execution: definition.execution,
+            quoterId: _ref(refs.quoters, definition.quoter),
+            feeConfigId: _ref(refs.fees, definition.feeConfig),
+            proceedsVaultId: _ref(refs.vaults, definition.proceedsVault),
+            sourceVaultId: _optionalRef(refs.vaults, definition.sourceVault),
+            destinationVaultId: _optionalRef(refs.vaults, definition.destinationVault),
+            haircutVaultId: _optionalRef(refs.vaults, definition.haircutVault),
+            pricerId: bytes32(0)
+        });
     }
 
     function _resolve(Configuration memory c) internal pure returns (References memory r) {
@@ -143,7 +188,13 @@ abstract contract OfferSetup is OfferConfiguration {
         for (uint256 i; i < c.pricers.length; ++i) {
             require(c.pricers[i].managedToken != address(0), "Pricer managed token not set");
             _define(
-                r.pricers, i, c.pricers[i].name, OnReIds._pricerId(c.pricers[i].managedToken, c.pricers[i].denomination)
+                r.pricers,
+                i,
+                c.pricers[i].name,
+                // Setup configs describe the canonical Pricer only; offers are created on it.
+                OnReIds._pricerId(
+                    c.pricers[i].managedToken, c.pricers[i].denomination, OnReIds.CANONICAL_PRICER_INSTANCE_ID
+                )
             );
         }
         for (uint256 i; i < c.quoters.length; ++i) {
@@ -164,8 +215,7 @@ abstract contract OfferSetup is OfferConfiguration {
                     && offer.managedToken != offer.assetToken,
                 "Invalid offer tokens"
             );
-            (address tokenIn, address tokenOut) = _tokens(offer);
-            _define(offers, i, offer.name, OnReIds._offerConfigId(tokenIn, tokenOut, offer.flow));
+            _define(offers, i, offer.name, _offerId(offer));
         }
     }
 
@@ -209,11 +259,16 @@ abstract contract OfferSetup is OfferConfiguration {
             _createConfigurableVault(
                 definition.kind, definition.instanceId, definition.withdrawalDestination, definition.refillTargetBps
             );
+            if (definition.refillShareBps != 0 || definition.hardWallTargetBps != 0) {
+                _setLiquidityVaultSettings(vaultId, definition.refillShareBps, definition.hardWallTargetBps);
+            }
         }
         ConfigurableVault memory vault = IDiamondProxy(diamond).getConfigurableVault(vaultId);
         require(
             vault.kind == definition.kind && vault.withdrawalDestination == definition.withdrawalDestination
-                && vault.refillTargetBps == definition.refillTargetBps,
+                && vault.refillTargetBps == definition.refillTargetBps
+                && vault.refillShareBps == definition.refillShareBps
+                && vault.hardWallTargetBps == definition.hardWallTargetBps,
             "Existing vault differs from config"
         );
     }
@@ -223,7 +278,13 @@ abstract contract OfferSetup is OfferConfiguration {
             if (_is(config.feeConfigs[i].feeVault, name)) return true;
         }
         for (uint256 i; i < config.offers.length; ++i) {
-            if (_is(config.offers[i].proceedsVault, name) || _is(config.offers[i].liquidityVault, name)) return true;
+            OfferDefinition memory offer = config.offers[i];
+            if (
+                _is(offer.proceedsVault, name) || _is(offer.sourceVault, name) || _is(offer.destinationVault, name)
+                    || _is(offer.haircutVault, name)
+            ) {
+                return true;
+            }
         }
         return false;
     }
@@ -261,35 +322,98 @@ abstract contract OfferSetup is OfferConfiguration {
                 && fee.minimumFeeAmount == definition.minimumFeeAmount && fee.feeVaultId == feeVaultId,
             "Existing fee config differs; choose another instanceId"
         );
+        // The binding is set once: bind an unbound config (new or existing) when the config asks
+        // for it, and stop on any other difference, including a bound config the config leaves at 0.
+        if (fee.tokenDecimals != definition.tokenDecimals) {
+            require(fee.tokenDecimals == 0, "Existing fee config tokenDecimals differ from config");
+            _setFeeConfigTokenDecimals(feeId, definition.tokenDecimals);
+            require(
+                IDiamondProxy(diamond).getFeeConfig(feeId).tokenDecimals == definition.tokenDecimals,
+                "Fee config binding failed"
+            );
+        }
     }
 
     function _ensureOffer(MakeOfferConfigParams memory params, bool enabled) private returns (bytes32 offerId) {
-        offerId = OnReIds._offerConfigId(params.tokenIn, params.tokenOut, params.flow);
+        offerId = OnReIds._offerConfigId(params.tokenIn, params.tokenOut, params.instanceId);
         IDiamondProxy app = IDiamondProxy(diamond);
         if (!_exists(abi.encodeCall(IDiamondProxy.getOfferConfig, (offerId)), OfferConfigNotFoundError.selector)) {
             _makeOfferConfig(params);
         }
-        OfferConfig memory existing = app.getOfferConfig(offerId);
+        OfferConfig memory stored = app.getOfferConfig(offerId);
+        // A legacy offer read before `migrateOfferConfigs` has instance 0 stored under another
+        // instance's ID, and its access byte may hold a legacy flow: a Worker offer reads as
+        // Whitelisted + Instant. Its stored modes cannot be compared until it is migrated.
+        require(stored.instanceId == params.instanceId, "Existing offer is not migrated; run migrateOfferConfigs first");
+        // An instance ID already taken by an offer with other modes is a config mistake, not an update.
+        require(
+            stored.access == params.access && stored.execution == params.execution,
+            "Existing offer mode differs; choose another instanceId"
+        );
+        // Setup configs describe the canonical Pricer only, so do not enable or report an offer
+        // that was pointed at another instance by hand.
+        require(
+            stored.pricerId == bytes32(0)
+                || stored.pricerId
+                    == OnReIds._usdPricerId(
+                        stored.direction == OfferDirection.AssetToManaged ? stored.tokenOut : stored.tokenIn
+                    ),
+            "Existing offer selects another Pricer; reset it with setOfferPricer"
+        );
         // Creation defaults to enabled. Execute creation + disabling in one atomic Safe batch.
         // Disable existing offers before changing references; enable only after references match.
-        if (!enabled && existing.enabled) _setOfferConfigEnabled(offerId, false);
-        if (!_matches(existing, params)) {
+        if (!enabled && stored.enabled) _setOfferConfigEnabled(offerId, false);
+        if (!_matches(stored, params)) {
             _diamondCall(
                 "updateOfferConfigReferences",
                 abi.encodeCall(
                     IDiamondProxy.updateOfferConfigReferences,
-                    (offerId, params.quoterId, params.feeConfigId, params.proceedsVaultId, params.liquidityVaultId)
+                    (
+                        offerId,
+                        params.quoterId,
+                        params.feeConfigId,
+                        params.proceedsVaultId,
+                        params.sourceVaultId,
+                        params.destinationVaultId,
+                        params.haircutVaultId
+                    )
                 )
             );
         }
-        if (enabled && !existing.enabled) _setOfferConfigEnabled(offerId, true);
+        if (enabled && !stored.enabled) _setOfferConfigEnabled(offerId, true);
         OfferConfig memory offer = app.getOfferConfig(offerId);
         require(offer.enabled == enabled && _matches(offer, params), "Offer verification failed");
     }
 
+    /// @dev Adds the configured accounts missing from the offer's whitelist. Entries on-chain that
+    /// the config does not list are kept: removal is a separate, deliberate boss call.
+    function _ensureWhitelist(bytes32 offerId, address[] memory accounts) private {
+        for (uint256 i; i < accounts.length; ++i) {
+            if (!IDiamondProxy(diamond).isWhitelisted(offerId, accounts[i])) _addToWhitelist(offerId, accounts[i]);
+            require(IDiamondProxy(diamond).isWhitelisted(offerId, accounts[i]), "Whitelist verification failed");
+        }
+    }
+
+    /// @dev Execution compares a fee config with the decimals the offer stored at creation, so an
+    /// existing offer is checked against those, and they must still match the token. An offer
+    /// setup will create stores the token's current decimals.
+    function _offerTokenInDecimals(OfferDefinition memory definition) private view returns (uint8) {
+        (address tokenIn,) = _tokens(definition);
+        uint8 liveDecimals = IERC20Metadata(tokenIn).decimals();
+        bytes32 offerId = _offerId(definition);
+        if (!_exists(abi.encodeCall(IDiamondProxy.getOfferConfig, (offerId)), OfferConfigNotFoundError.selector)) {
+            return liveDecimals;
+        }
+        uint8 storedDecimals = IDiamondProxy(diamond).getOfferConfig(offerId).tokenInDecimals;
+        require(storedDecimals == liveDecimals, "Existing offer stored input decimals differ from the token's decimals");
+        return storedDecimals;
+    }
+
+    /// @dev The references `updateOfferConfigReferences` sets.
     function _matches(OfferConfig memory offer, MakeOfferConfigParams memory params) private pure returns (bool) {
         return offer.quoterId == params.quoterId && offer.feeConfigId == params.feeConfigId
-            && offer.proceedsVaultId == params.proceedsVaultId && offer.liquidityVaultId == params.liquidityVaultId;
+            && offer.proceedsVaultId == params.proceedsVaultId && offer.sourceVaultId == params.sourceVaultId
+            && offer.destinationVaultId == params.destinationVaultId && offer.haircutVaultId == params.haircutVaultId;
     }
 
     function _allocate(uint256 count) private pure returns (NamedIds memory) {
@@ -318,6 +442,10 @@ abstract contract OfferSetup is OfferConfiguration {
 
     function _ref(NamedIds memory collection, string memory name) private pure returns (bytes32) {
         return collection.ids[_index(collection, name)];
+    }
+
+    function _optionalRef(NamedIds memory collection, string memory name) private pure returns (bytes32) {
+        return _is(name, "none") ? bytes32(0) : _ref(collection, name);
     }
 
     function _exists(bytes memory query, bytes4 missingError) private view returns (bool) {

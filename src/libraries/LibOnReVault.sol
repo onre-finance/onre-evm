@@ -10,6 +10,7 @@ import {
     ExactAssetTransferRequiredError,
     InsufficientBalanceError,
     InsufficientLiquidityError,
+    InvalidConfigurableVaultKindError,
     InvalidAmountError,
     InvalidBasisPointsError,
     KilledError,
@@ -23,7 +24,8 @@ import {
     ConfigurableVaultAccrued,
     ConfigurableVaultCreated,
     ConfigurableVaultUpdated,
-    ConfigurableVaultWithdrawn
+    ConfigurableVaultWithdrawn,
+    LiquidityVaultSettingsSet
 } from "../types/OnReAppEvents.sol";
 import {ConfigurableVault, ConfigurableVaultKind} from "../types/OnReTypes.sol";
 import {LibOnReAccessControl} from "./LibOnReAccessControl.sol";
@@ -86,6 +88,25 @@ library LibOnReVault {
         emit ConfigurableVaultUpdated(vaultId, withdrawalDestination, refillTargetBps);
     }
 
+    /// @notice Sets how much of each buy refills a Liquidity vault and the Prop AMM hard-wall target.
+    /// @dev Only Liquidity vaults have these settings, each at most 10,000 bps.
+    function _setLiquidityVaultSettings(bytes32 vaultId, uint16 refillShareBps, uint16 hardWallTargetBps) internal {
+        LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
+        ConfigurableVault storage vault = LibOnReValidation._requireConfigurableVault(vaultId);
+        if (vault.kind != ConfigurableVaultKind.Liquidity) {
+            revert InvalidConfigurableVaultKindError(vaultId, uint8(ConfigurableVaultKind.Liquidity), uint8(vault.kind));
+        }
+        if (refillShareBps > MAX_BASIS_POINTS || hardWallTargetBps > MAX_BASIS_POINTS) {
+            revert InvalidBasisPointsError();
+        }
+        if (vault.refillShareBps == refillShareBps && vault.hardWallTargetBps == hardWallTargetBps) {
+            revert NoChangeError();
+        }
+        vault.refillShareBps = refillShareBps;
+        vault.hardWallTargetBps = hardWallTargetBps;
+        emit LiquidityVaultSettingsSet(vaultId, refillShareBps, hardWallTargetBps);
+    }
+
     function _depositConfigurableVault(bytes32 vaultId, address token, uint256 amount) internal {
         LibOnReValidation._requireConfigurableVault(vaultId);
         if (token == address(0)) revert ZeroAddressError();
@@ -116,10 +137,14 @@ library LibOnReVault {
         if (LibOnReStorage._appStorage().isKilled) revert KilledError();
         if (token == address(0)) revert ZeroAddressError();
         ConfigurableVault storage vault = LibOnReValidation._requireConfigurableVault(vaultId);
-        if (vault.kind == ConfigurableVaultKind.Liquidity || vault.kind == ConfigurableVaultKind.BufferReserve) {
+        ConfigurableVaultKind kind = vault.kind;
+        if (
+            kind == ConfigurableVaultKind.Liquidity || kind == ConfigurableVaultKind.BufferReserve
+                || kind == ConfigurableVaultKind.Haircut
+        ) {
             LibOnReAccessControl._checkRole(LibOnReRoles.DEFAULT_ADMIN_ROLE);
-        } else if (vault.kind != ConfigurableVaultKind.Fee && vault.kind != ConfigurableVaultKind.Proceeds) {
-            revert UnsupportedConfigurableVaultKindError(uint8(vault.kind));
+        } else if (kind != ConfigurableVaultKind.Fee && kind != ConfigurableVaultKind.Proceeds) {
+            revert UnsupportedConfigurableVaultKindError(uint8(kind));
         }
         destination = vault.withdrawalDestination;
         if (destination == address(0)) {
@@ -185,7 +210,7 @@ library LibOnReVault {
         if (kind == ConfigurableVaultKind.Liquidity) return;
         if (
             kind == ConfigurableVaultKind.Fee || kind == ConfigurableVaultKind.Proceeds
-                || kind == ConfigurableVaultKind.BufferReserve
+                || kind == ConfigurableVaultKind.BufferReserve || kind == ConfigurableVaultKind.Haircut
         ) {
             if (refillTargetBps != 0) revert InvalidBasisPointsError();
             return;

@@ -11,12 +11,16 @@ import "./helpers/OnReAppTestBase.sol";
 contract OnReOfferTest is OnReAppTestBase {
     function test_OfferIdentityIncludesDirectedPairAndFlow() public view {
         assertEq(
-            permissionedOfferId, OnReIds._offerConfigId(address(usd), address(managedToken), OfferFlow.Permissioned)
+            permissionedOfferId,
+            OnReIds._offerConfigId(address(usd), address(managedToken), uint64(uint8(OfferFlow.Permissioned)))
         );
         assertEq(
-            permissionlessOfferId, OnReIds._offerConfigId(address(usd), address(managedToken), OfferFlow.Permissionless)
+            permissionlessOfferId,
+            OnReIds._offerConfigId(address(usd), address(managedToken), uint64(uint8(OfferFlow.Permissionless)))
         );
-        assertEq(workerOfferId, OnReIds._offerConfigId(address(managedToken), address(usd), OfferFlow.Worker));
+        assertEq(
+            workerOfferId, OnReIds._offerConfigId(address(managedToken), address(usd), uint64(uint8(OfferFlow.Worker)))
+        );
         assertTrue(permissionedOfferId != permissionlessOfferId);
 
         OfferConfig memory permissioned = app.getOfferConfig(permissionedOfferId);
@@ -29,18 +33,22 @@ contract OnReOfferTest is OnReAppTestBase {
         assertEq(workerConfig.tokenOutDecimals, 6);
     }
 
-    function test_OfferReferenceUpdateRejectsWrongFlowQuoter() public {
-        vm.expectRevert(InvalidFlowQuoterError.selector);
+    function test_OfferReferencesAcceptEitherNavQuoterForAnyAccess() public {
         app.updateOfferConfigReferences(
-            permissionedOfferId, navPermissionlessQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId
+            permissionedOfferId,
+            navPermissionlessQuoterId,
+            feeConfigId,
+            proceedsVaultId,
+            bytes32(0),
+            liquidityVaultId,
+            bytes32(0)
         );
-        assertEq(app.getOfferConfig(permissionedOfferId).quoterId, navQuoterId);
+        assertEq(app.getOfferConfig(permissionedOfferId).quoterId, navPermissionlessQuoterId);
 
-        vm.expectRevert(InvalidFlowQuoterError.selector);
         app.updateOfferConfigReferences(
-            permissionlessOfferId, navQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId
+            permissionlessOfferId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId, bytes32(0)
         );
-        assertEq(app.getOfferConfig(permissionlessOfferId).quoterId, navPermissionlessQuoterId);
+        assertEq(app.getOfferConfig(permissionlessOfferId).quoterId, navQuoterId);
     }
 
     function test_TakeOfferPermissionedRequiresApprovalAndRoutesInputFee() public {
@@ -233,7 +241,7 @@ contract OnReOfferTest is OnReAppTestBase {
 
         vm.expectRevert(NoChangeError.selector);
         app.updateOfferConfigReferences(
-            permissionedOfferId, navQuoterId, feeConfigId, proceedsVaultId, liquidityVaultId
+            permissionedOfferId, navQuoterId, feeConfigId, proceedsVaultId, bytes32(0), liquidityVaultId, bytes32(0)
         );
 
         vm.expectRevert(NoChangeError.selector);
@@ -248,7 +256,7 @@ contract OnReOfferTest is OnReAppTestBase {
         vm.expectRevert(
             abi.encodeWithSelector(
                 LiquidityVaultRequiredError.selector,
-                OnReIds._offerConfigId(address(managedToken), address(usd), OfferFlow.Permissionless)
+                OnReIds._offerConfigId(address(managedToken), address(usd), uint64(uint8(OfferFlow.Permissionless)))
             )
         );
         _makeOffer(

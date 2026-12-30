@@ -55,6 +55,12 @@
       "instanceId": 0,
       "withdrawalDestination": "0x0F8326Eff929B23d01991990c5b4bC1dd9B5e8a4",
       "refillTargetBps": 0
+    },
+    "haircut": {
+      "kind": "haircut",
+      "instanceId": 0,
+      "withdrawalDestination": "0x0F8326Eff929B23d01991990c5b4bC1dd9B5e8a4",
+      "refillTargetBps": 0
     }
   },
   "feeConfigs": {
@@ -70,7 +76,9 @@
       "managedToken": "0xFD78290f92DD3Ebbf1DF224EEA10F04D5BE500b3",
       "assetToken": "0x977048BfC71b5B0143b057508712974A7Ec18468",
       "direction": "assetToManaged",
-      "flow": "permissionless",
+      "instanceId": 1,
+      "access": "permissionless",
+      "execution": "instant",
       "enabled": true,
       "pricer": "onyc-usd",
       "quoter": "nav-permissionless",
@@ -82,13 +90,16 @@
       "managedToken": "0xFD78290f92DD3Ebbf1DF224EEA10F04D5BE500b3",
       "assetToken": "0x977048BfC71b5B0143b057508712974A7Ec18468",
       "direction": "managedToAsset",
-      "flow": "permissionless",
+      "instanceId": 1,
+      "access": "permissionless",
+      "execution": "instant",
       "enabled": true,
       "pricer": "onyc-usd",
       "quoter": "usdc-prop-amm",
       "feeConfig": "trade-fee",
       "proceedsVault": "proceeds",
-      "liquidityVault": "liquidity"
+      "liquidityVault": "liquidity",
+      "haircutVault": "haircut"
     }
   }
 }

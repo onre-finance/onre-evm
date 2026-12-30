@@ -2,11 +2,21 @@
 pragma solidity 0.8.35;
 
 import {LibOnRePricer} from "../libraries/LibOnRePricer.sol";
+import {OnReIds} from "../libraries/OnReIds.sol";
 import {PricingDenomination, PricingVector} from "../types/OnReTypes.sol";
 
 contract OnRePricerFacet {
+    /// @notice Creates the managed token's canonical Pricer (instance 0).
     function createPricer(address managedToken, PricingDenomination denomination) external returns (bytes32 pricerId) {
-        pricerId = LibOnRePricer._createPricer(managedToken, denomination);
+        pricerId = LibOnRePricer._createPricer(managedToken, denomination, OnReIds.CANONICAL_PRICER_INSTANCE_ID);
+    }
+
+    /// @notice Creates a further Pricer of the managed token that an offer can select.
+    function createPricerInstance(address managedToken, PricingDenomination denomination, uint64 instanceId)
+        external
+        returns (bytes32 pricerId)
+    {
+        pricerId = LibOnRePricer._createPricer(managedToken, denomination, instanceId);
     }
 
     function addPricingVector(bytes32 pricerId, PricingVector calldata vector) external {

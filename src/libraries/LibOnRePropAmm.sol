@@ -24,6 +24,10 @@ library LibOnRePropAmm {
     uint256 internal constant CADENCE_WAVE_STEP = 1_000;
     uint256 internal constant MAX_CADENCE_WAVE_SCALED = 50_000;
     uint256 internal constant WALL_SENSITIVITY_SCALE = 10_000;
+    /// @dev Utilization 1.0.
+    uint256 internal constant MAX_CADENCE_U0_MAX_SCALED = 10_000;
+    /// @dev The top of the cadence wave is a third of the wave, which reaches 100% at wave 3.0.
+    uint256 internal constant MAX_CADENCE_WAVE_WITH_START_SHIFT_SCALED = 30_000;
 
     function _validateConfig(PropAmmConfig memory config) internal pure {
         if (config.curvePegHaircutBps > MAX_BASIS_POINTS) {
@@ -40,6 +44,21 @@ library LibOnRePropAmm {
             revert InvalidAmountError();
         }
         if (config.epochDurationSeconds == 0 || config.wallSensitivityScaled == 0) {
+            revert InvalidAmountError();
+        }
+    }
+
+    /// @dev Limits of the cadence start shift, shared by its setter and `configurePropAmm`, as on
+    /// Solana. A nonzero shift needs a wave of at most 3.0 and a starting haircut strictly below 100%
+    /// at full cadence, `8 * u0 * y / (3 * (7 * u0 + 1)) < 1`, checked before pricing rounds it down.
+    function _validateCadenceStartShift(uint256 cadenceWaveScaled, uint256 cadenceU0MaxScaled) internal pure {
+        if (cadenceU0MaxScaled == 0) return;
+        if (
+            cadenceU0MaxScaled > MAX_CADENCE_U0_MAX_SCALED
+                || cadenceWaveScaled > MAX_CADENCE_WAVE_WITH_START_SHIFT_SCALED
+                || 8 * cadenceU0MaxScaled * cadenceWaveScaled
+                    >= MAX_CADENCE_WAVE_WITH_START_SHIFT_SCALED * (7 * cadenceU0MaxScaled + MAX_CADENCE_U0_MAX_SCALED)
+        ) {
             revert InvalidAmountError();
         }
     }
@@ -62,7 +81,8 @@ library LibOnRePropAmm {
     /// output of a sell. It prices against the asset balance of the vault that holds the asset for
     /// the trade, read before settlement: a buy's destination, before its refill, or a sell's source.
     /// Pressure and cadence are the trade direction's own: its net of the opposite direction, the
-    /// decayed previous net, and its trade count.
+    /// decayed previous net, and its trade count. The count ramps both the cadence wave and the
+    /// utilization the wave starts from; the base curve is never shifted.
     function _quote(PropAmmState storage state, OfferConfig storage offer, uint256 assetValue, uint256 rawAmountOut)
         internal
         view
@@ -91,9 +111,9 @@ library LibOnRePropAmm {
         uint256 baseHaircut = LibOnRePropAmmMath._redemptionHaircutScaled(
             utilizationScaled, state.config.curvePegHaircutBps, state.config.curveExponentScaled
         );
-        uint256 cadenceTarget = LibOnRePropAmmMath._cadenceWaveTargetHaircutScaled(
-            utilizationScaled, _cadenceWaveYForQuote(state, isBuy, block.timestamp)
-        );
+        (uint256 waveY, uint256 startShift) = _cadenceForQuote(state, isBuy, block.timestamp);
+        uint256 cadenceTarget =
+            LibOnRePropAmmMath._cadenceWaveTargetHaircutShiftedScaled(utilizationScaled, waveY, startShift);
         uint256 haircut = baseHaircut > cadenceTarget ? baseHaircut : cadenceTarget;
         uint256 liquidityFactor =
             haircut >= LibOnRePropAmmMath.HARD_WALL_SCALE ? 0 : LibOnRePropAmmMath.HARD_WALL_SCALE - haircut;
@@ -230,20 +250,24 @@ library LibOnRePropAmm {
         state.epochStart = uint64(epochStart);
     }
 
-    function _cadenceWaveYForQuote(PropAmmState storage state, bool isBuy, uint256 currentTime)
+    /// @dev The cadence wave and its start shift, both ramped by the direction's prior trades in the
+    /// stored epoch and zero outside it.
+    function _cadenceForQuote(PropAmmState storage state, bool isBuy, uint256 currentTime)
         private
         view
-        returns (uint256)
+        returns (uint256 waveY, uint256 startShift)
     {
         uint256 maxWaveY = state.config.cadenceWaveScaled;
-        if (maxWaveY == 0 || state.epochStart == 0 || currentTime < state.epochStart) return 0;
-        if (currentTime - state.epochStart >= state.config.epochDurationSeconds) return 0;
+        // Without a wave the shift has nothing to move.
+        if (maxWaveY == 0 || state.epochStart == 0 || currentTime < state.epochStart) return (0, 0);
+        if (currentTime - state.epochStart >= state.config.epochDurationSeconds) return (0, 0);
 
         uint256 tradeCount = isBuy ? state.currentBuyTradeCount : state.currentSellTradeCount;
-        if (tradeCount == 0) return 0;
+        if (tradeCount == 0) return (0, 0);
         uint256 ramp = tradeCount >= state.config.cadenceThreshold
             ? LibOnRePropAmmMath.CADENCE_WAVE_SCALE
             : Math.mulDiv(tradeCount, LibOnRePropAmmMath.CADENCE_WAVE_SCALE, state.config.cadenceThreshold);
-        return Math.mulDiv(maxWaveY, ramp, LibOnRePropAmmMath.CADENCE_WAVE_SCALE);
+        waveY = Math.mulDiv(maxWaveY, ramp, LibOnRePropAmmMath.CADENCE_WAVE_SCALE);
+        startShift = LibOnRePropAmmMath._cadenceStartShiftScaled(state.cadenceU0MaxScaled, ramp);
     }
 }

@@ -14,7 +14,13 @@ configuration references; contract IDs are still derived by `OnReIds`.
 
 - Pricers specify a managed token, `denomination: "usd"`, vector, and activation delay.
 - Quoters specify `kind` (`nav`, `navPermissionless`, or `propAmm`) and `instanceId`.
-  Prop AMM definitions also specify their exact managed/asset pair and `config`.
+  Prop AMM definitions also specify their exact managed/asset pair and `config`. They
+  may add `cadenceU0MaxScaled` next to `config` (not inside it), the cadence start
+  shift; it defaults to zero (off) when absent, and the committed configs leave it off.
+  Setup rejects it inside `config`, and applies it to a Prop AMM it configures. For an
+  existing one, setup only checks it with the rest of the config and stops with
+  `Existing Prop AMM config differs` on a mismatch; the boss changes it separately with
+  `setPropAmmCadenceU0Max`, after which the JSON must name the new value.
 - Vaults specify `kind` (`fee`, `proceeds`, `liquidity`, or `bufferReserve`),
   `instanceId`, `withdrawalDestination`, and `refillTargetBps`. Liquidity vaults may
   add `refillShareBps` and `hardWallTargetBps`; both default to zero when absent, and
@@ -338,7 +344,28 @@ a new slot, so live trackers read zero in both and need no migration.
 `getPropAmmState(bytes32)` keeps its selector, `0xfb955a85`, and returns two more
 trailing words, `currentBuyTradeCount` and `previousNetBuyValueStable`: fifteen
 words instead of thirteen. Decoders of the old shape that check the return length
-must be updated. No event, error or other selector changes.
+must be updated. Pricing buys on the curve changes no event, error or other selector.
+
+### Cadence start shift
+
+The cut adds `setPropAmmCadenceU0Max(bytes32,uint32)` (`0xf8d23ad3`) and its event
+`PropAmmCadenceU0MaxSet` (see "Cadence start shift" in `OFFER_ARCHITECTURE.md`). Each
+Prop AMM tracker gains one field, `cadenceU0MaxScaled`, in a new slot appended after
+`previousNetBuyValueStable`. Live trackers read zero there, which turns the shift
+off, so every quote stays as it was and no migration is needed. `getPropAmmState`
+keeps its selector and returns the field as one more trailing word: sixteen words
+instead of the fifteen above. The setup scripts decode the sixteen words, so run them
+only after this cut: against a Diamond without it, setup reverts when it reads a Prop
+AMM. `configurePropAmm` and `PropAmmConfigured` do not change.
+
+To turn the shift on, the admin Safe calls
+`setPropAmmCadenceU0Max(quoterId, cadenceU0MaxScaled)`; calling it with zero turns it
+off again. It takes effect on the next quote of both directions and also raises the
+haircut of trades that are not split, so choose the value for the live curve first.
+Then set `cadenceU0MaxScaled` on the quoter in the environment's config, or later setup
+runs stop on the mismatch.
+
+### Fee config decimals
 
 The same cut adds `setFeeConfigTokenDecimals`. Existing fee configs read
 `tokenDecimals == 0` (unbound) and keep serving every offer that uses them, so no
@@ -348,6 +375,9 @@ The setup scripts decode the new shape, so run them only after the cut. Binding 
 live configs is a separate, later step: add `tokenDecimals` to their entries and run
 setup. A config can only be bound if every offer that uses it has those input
 decimals.
+
+### Executing the setup calls
+
 Execute setup calls from the admin Safe and allowance calls from the settlement
 Safe. Neither script broadcasts. There are no top-level token defaults: the
 token pair comes from each offer, and the pricer/quoter pair bindings are explicit.

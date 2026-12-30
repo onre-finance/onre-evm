@@ -220,6 +220,9 @@ contract OnReOfferUpgradeForkTest is Test {
                 assertEq(uint256(_trackerSlot(offer.quoterId, 5)) >> 160, 0, "buy count not empty");
                 assertEq(uint256(_trackerSlot(offer.quoterId, 6)), 0, "previous net buys not empty");
                 assertEq(app.getPropAmmState(offer.quoterId).currentBuyTradeCount, 0);
+                // The cadence start shift is off until the Safe sets it, so quotes stay as they were.
+                assertEq(uint256(_trackerSlot(offer.quoterId, 7)), 0, "cadence start shift not empty");
+                assertEq(app.getPropAmmState(offer.quoterId).cadenceU0MaxScaled, 0);
             }
         }
     }

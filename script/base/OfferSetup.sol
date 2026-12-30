@@ -302,10 +302,16 @@ abstract contract OfferSetup is OfferConfiguration {
             PropAmmState memory state = IDiamondProxy(diamond).getPropAmmState(quoterId);
             if (state.managedToken == address(0)) {
                 _configurePropAmm(quoterId, definition.assetToken, definition.managedToken, definition.propAmm);
+                if (definition.cadenceU0MaxScaled != 0) {
+                    _setPropAmmCadenceU0Max(quoterId, definition.cadenceU0MaxScaled);
+                }
+                console.log("Prop AMM:", definition.name);
+                console.log("Cadence start shift (cadenceU0MaxScaled):", definition.cadenceU0MaxScaled);
             } else {
                 require(
                     state.managedToken == definition.managedToken && state.assetToken == definition.assetToken
-                        && keccak256(abi.encode(state.config)) == keccak256(abi.encode(definition.propAmm)),
+                        && keccak256(abi.encode(state.config)) == keccak256(abi.encode(definition.propAmm))
+                        && state.cadenceU0MaxScaled == definition.cadenceU0MaxScaled,
                     "Existing Prop AMM config differs"
                 );
             }

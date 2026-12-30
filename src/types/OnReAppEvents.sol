@@ -49,6 +49,8 @@ event PropAmmConfigured(
     uint64 epochDurationSeconds,
     uint32 wallSensitivityScaled
 );
+/// @dev The cadence start shift is stored next to the Prop AMM config, not in it.
+event PropAmmCadenceU0MaxSet(bytes32 indexed quoterId, uint32 previousCadenceU0MaxScaled, uint32 cadenceU0MaxScaled);
 
 event FeeConfigCreated(
     bytes32 indexed feeConfigId,

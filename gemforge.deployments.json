@@ -3,6 +3,16 @@
     "chainId": 84532,
     "contracts": [
       {
+        "name": "OnReMarketStatsFacet",
+        "fullyQualifiedName": "OnReMarketStatsFacet.sol:OnReMarketStatsFacet",
+        "sender": "0xB374880032984b8a56BE3CA28032775EB6F31D6C",
+        "txHash": "0x3a7b4fc7c0831ce201544189af0e993365e0aea9d162f0e210032d4d383c6451",
+        "onChain": {
+          "address": "0xbfeaf8453e721Ebe803632e55F4C47A9C23f7464",
+          "constructorArgs": []
+        }
+      },
+      {
         "name": "DiamondProxy",
         "fullyQualifiedName": "DiamondProxy.sol:DiamondProxy",
         "sender": "0xB374880032984b8a56BE3CA28032775EB6F31D6C",
@@ -91,16 +101,6 @@
         "txHash": "0x29e6a6b79c94e8db89969a1cbb751efce6ec8d75eda941b7f9e99e8764eb3b8f",
         "onChain": {
           "address": "0x137d6f2092eC3aAdd895847E96727Cc32491C0cD",
-          "constructorArgs": []
-        }
-      },
-      {
-        "name": "OnReMarketStatsFacet",
-        "fullyQualifiedName": "OnReMarketStatsFacet.sol:OnReMarketStatsFacet",
-        "sender": "0xB374880032984b8a56BE3CA28032775EB6F31D6C",
-        "txHash": "0x3dfcf83c6dfe238aa908542d0af83279261a97ae148b3e479a9cd936fb4efaa5",
-        "onChain": {
-          "address": "0x9429ee1132776abe7255b1964a7957cf02177e7a",
           "constructorArgs": []
         }
       },

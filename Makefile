@@ -32,9 +32,15 @@ deploy-mainnet-test:	## Deploy mainnet-test smart contract
 deploy-mainnet-live:	## Deploy mainnet-live smart contract
 	pnpm run deploy:mainnet_live
 
+deploy-mainnet-fork-dry:	## Preview an upgrade on a local mainnet fork
+	pnpm run deploy:mainnet_fork:dry
+
+deploy-mainnet-fork:	## Deploy facets to a local mainnet fork and print the upgrade calldata
+	pnpm run deploy:mainnet_fork
+
 java-local:	## Generate java bindings and publish to local maven repository
 	cd bindings/java && ./gradlew publishToMavenLocal
 jl: publish-java-locally
 
-fork-mainnet:	## Fork Ethereum Mainnet using Anvil
-	anvil --fork-url $ETH_MAINNET_RPC_URL
+fork-mainnet:	## Fork Ethereum Mainnet using Anvil, with any account impersonated
+	@anvil --fork-url "$${ETH_MAINNET_RPC_URL:?set ETH_MAINNET_RPC_URL}" --auto-impersonate --port "$${ANVIL_PORT:-8545}"
